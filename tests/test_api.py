@@ -86,3 +86,13 @@ async def test_github_limit_und_fehler() -> None:
     assert weg.status is None and weg.fehler == "keine Verbindung" and not weg.limit_erreicht
     nicht_da = await gh.tags("x/y")
     assert nicht_da.status == 404 and nicht_da.daten is None
+
+
+async def test_portainer_version() -> None:
+    sitzung = Sitzung()
+    sitzung.antworten["/api/status"] = Antwort(200, {"Version": "2.33.3", "InstanceID": "x"})
+    assert await portainer(sitzung).version() == "2.33.3"  # /api/system/status fehlt → ältere Adresse
+    sitzung.antworten["/api/system/status"] = Antwort(200, {"Version": "2.34.0"})
+    assert await portainer(sitzung).version() == "2.34.0"
+    leer = Sitzung()
+    assert await portainer(leer).version() is None

@@ -40,6 +40,7 @@ def nas_container() -> list[dict[str, Any]]:
         container("dawarich_app", "freikin/dawarich:1.23.0", "dawarich", "dawarich_app"),
         container("dawarich_db", "postgis/postgis:17-3.5-alpine", "dawarich", "dawarich_db"),
         container("eigenbau", "registry.local:5000/ich/werkzeug:2.0.0", "eigenbau", "eigenbau"),
+        container("portainer", "portainer/portainer-ce"),
     ]
 
 
@@ -53,13 +54,15 @@ class Nas:
             "paperless-ngx/paperless-ngx": {"tag_name": "v3.5.2", "body": "## Fixes"},
             "mealie-recipes/mealie": {"tag_name": "v3.31.0", "body": "Mealie"},
             "Freika/dawarich": {"tag_name": "1.24.0", "body": "Dawarich"},
+            "portainer/portainer": {"tag_name": "2.45.4", "body": "Portainer"},
         }
         self.limit = False
         a = self.sitzung.antworten
         a["/api/endpoints"] = lambda kopf: self._portainer(kopf, [{"Id": 2, "Name": "local", "Type": 1}])
         a["/api/stacks"] = lambda kopf: self._portainer(kopf, [{"Id": 7, "Name": "paperlessngx", "EndpointId": 2}])
         a["/api/endpoints/2/docker/containers/json"] = lambda kopf: self._portainer(kopf, self.container)
-        for repo in ("paperless-ngx/paperless-ngx", "mealie-recipes/mealie", "Freika/dawarich"):
+        a["/api/system/status"] = lambda kopf: Antwort(200, {"Version": "2.33.3", "InstanceID": "x"})
+        for repo in ("paperless-ngx/paperless-ngx", "mealie-recipes/mealie", "Freika/dawarich", "portainer/portainer"):
             a[f"/repos/{repo}/releases/latest"] = self._github(repo)
 
     def _portainer(self, kopf: dict[str, str], daten: Any) -> Antwort:

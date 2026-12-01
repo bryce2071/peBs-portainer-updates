@@ -79,7 +79,7 @@ async def test_optionen() -> None:
         o["value"]
         for o in auswahl["data_schema"].schema[next(iter(auswahl["data_schema"].schema))].config.werte["options"]
     ]
-    assert werte == ["2_dawarich", "2_eigenbau", "2_mealie", "2_paperlessngx"]
+    assert werte == ["2_dawarich", "2_eigenbau", "2_mealie", "2_paperlessngx", "2_portainer"]
 
     form = await flow.async_step_app_waehlen({"app": "2_eigenbau"})
     assert form["step_id"] == "app" and form["description_placeholders"]["repo"] == "keins gefunden"

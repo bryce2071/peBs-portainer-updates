@@ -12,7 +12,7 @@ from portainer_updates import update as update_plattform
 from portainer_updates.const import CONF_SCHLUESSEL, CONF_SSL_PRUEFEN, CONF_URL, OPT_APPS
 from portainer_updates.kern import PortainerUpdatesKern
 
-ALLE = ["2_dawarich", "2_eigenbau", "2_mealie", "2_paperlessngx"]
+ALLE = ["2_dawarich", "2_eigenbau", "2_mealie", "2_paperlessngx", "2_portainer"]
 
 
 def kern_bauen(
@@ -43,7 +43,8 @@ async def test_abgleich() -> None:
     assert apps["2_dawarich"]["update"] and apps["2_dawarich"]["neues_image"] == "freikin/dawarich:1.24.0"
     assert apps["2_eigenbau"]["repo"] is None
     assert any("Kein GitHub-Repo" in h for h in apps["2_eigenbau"]["hinweise"])
-    assert len(nas.github_anfragen()) == 3
+    assert len(nas.github_anfragen()) == 4
+    assert apps["2_portainer"]["installiert"] == "2.33.3" and apps["2_portainer"]["update"]
     # der Zugriffsschlüssel steht nirgends in den Daten
     assert SCHLUESSEL not in repr(kern.data)
 
@@ -52,14 +53,14 @@ async def test_github_nur_im_abstand_und_mit_etag() -> None:
     nas = Nas()
     _, _, kern = kern_bauen(nas)
     await kern.async_refresh()
-    assert len(nas.github_anfragen()) == 3
+    assert len(nas.github_anfragen()) == 4
     UHR.vor(minutes=15)
     await kern.async_refresh()
-    assert len(nas.github_anfragen()) == 3  # noch keine 6 Stunden her
+    assert len(nas.github_anfragen()) == 4  # noch keine 6 Stunden her
     UHR.vor(hours=6)
     await kern.async_refresh()
     anfragen = nas.github_anfragen()
-    assert len(anfragen) == 6 and all(a["headers"].get("If-None-Match") for a in anfragen[3:])
+    assert len(anfragen) == 8 and all(a["headers"].get("If-None-Match") for a in anfragen[4:])
     assert kern.data["apps"]["2_paperlessngx"]["neueste"] == "3.5.2"  # 304 = unverändert, alte Version bleibt
 
     nas.releases["paperless-ngx/paperless-ngx"] = {"tag_name": "v3.5.3", "body": "neu"}

@@ -74,6 +74,7 @@ NAMEN = {
     "pi-hole/docker-pi-hole": "Pi-hole",
     "stirling-tools/stirling-pdf": "Stirling-PDF",
     "nginxproxymanager/nginx-proxy-manager": "Nginx Proxy Manager",
+    "nextcloud/server": "Nextcloud",
 }
 
 # Schreibweise der Image-Tags, wenn sie von den GitHub-Tags abweicht (GitHub „v3.5.1“, Image „3.5.1“)
@@ -180,10 +181,8 @@ def ist_neuer(neu: Any, alt: Any) -> bool:
 
 
 def _vorab_schluessel(text: str) -> tuple[tuple[int, int | str], ...]:
-    teile: list[tuple[int, int | str]] = []
-    for t in re.split(r"[.\-]", text):
-        teile.append((1, int(t)) if t.isdigit() else (0, t.lower()))
-    return tuple(teile)
+    """Zusatz in Zahlen und Buchstaben zerlegen, damit z. B. „ls1000“ nach „ls999“ kommt."""
+    return tuple((1, int(t)) if t.isdigit() else (0, t.lower()) for t in re.findall(r"\d+|[A-Za-z]+", text))
 
 
 # ---------------------------------------------------------------- Images
@@ -288,10 +287,31 @@ def github_repo(bild: dict[str, str | None], labels: dict[str, Any] | None) -> t
 
 
 def anzeigename(repo: str | None, rohname: str) -> str:
+    """Name der App: bekannte Repos aus der Tabelle, sonst der Repo-Name (bei linuxserver ohne „docker-“)."""
     if repo and repo.lower() in NAMEN:
         return NAMEN[repo.lower()]
     name = repo.split("/", 1)[1] if repo else rohname
+    if repo and repo.lower().startswith("linuxserver/docker-"):
+        name = name[len("docker-") :]
+    bekannt = {r.split("/", 1)[1]: n for r, n in NAMEN.items()}
+    if name.lower() in bekannt:
+        return bekannt[name.lower()]
     return name[:1].upper() + name[1:] if name else "App"
+
+
+PORTAINER_IMAGES = {"portainer/portainer-ce", "portainer/portainer-ee"}
+
+
+def portainer_version_einsetzen(apps: dict[str, dict[str, Any]], version: Any) -> None:
+    """Portainer selbst verrät seine Version über die API – auch wenn das Image nur „latest“ heißt."""
+    normal = version_normal(version)
+    if not normal:
+        return
+    for app in apps.values():
+        repository = image_zerlegen(app.get("image")).get("repository")
+        if repository in PORTAINER_IMAGES and not app.get("installiert"):
+            app["installiert"] = normal
+            app["installiert_quelle"] = "portainer"
 
 
 def slug(text: Any) -> str:

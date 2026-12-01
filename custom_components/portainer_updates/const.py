@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "portainer_updates"
 NAME = "peBs Portainer-Updates"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 
 # Einrichtung (data)
 CONF_URL = "url"

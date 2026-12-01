@@ -80,6 +80,17 @@ class PortainerApi:
         daten = await self._holen("/api/stacks")
         return daten if isinstance(daten, list) else []
 
+    async def version(self) -> str | None:
+        """Version von Portainer selbst (für den Portainer-Container, der meist mit „latest“ läuft)."""
+        for pfad in ("/api/system/status", "/api/status"):
+            try:
+                daten = await self._holen(pfad)
+            except PortainerFehler:
+                continue
+            if isinstance(daten, dict) and daten.get("Version"):
+                return str(daten["Version"])
+        return None
+
     async def container(self, umgebung_id: Any) -> list[dict[str, Any]]:
         """Alle Container einer Umgebung, auch gestoppte."""
         daten = await self._holen(f"/api/endpoints/{umgebung_id}/docker/containers/json", {"all": "1"})

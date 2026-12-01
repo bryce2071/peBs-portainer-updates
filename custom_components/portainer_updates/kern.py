@@ -101,6 +101,7 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
             raise UpdateFailed("Portainer hat keine Container geliefert")
 
         apps = logik.apps_bilden(container, self.app_optionen)
+        logik.portainer_version_einsetzen(apps, await self.portainer.version())
         repos = {a["repo"] for a in apps.values() if a.get("repo") and not a.get("ausgeblendet")}
         try:
             await self._github_holen(repos)

@@ -17,6 +17,7 @@ from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from . import logik
 from .const import DOMAIN, MARKER
 from .kern import PortainerUpdatesKern
 
@@ -111,6 +112,10 @@ class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
         """Bild des GitHub-Kontos der App (bei Paperless-ngx, Mealie … deren Logo)."""
         repo = (self._app or {}).get("repo")
         return f"https://github.com/{repo.split('/', 1)[0]}.png?size=96" if repo else None
+
+    def version_is_newer(self, latest_version: str, installed_version: str) -> bool:
+        """Gleicher Vergleich wie in der Logik – auch für Build-Nummern wie 1.31.0-ls334."""
+        return logik.ist_neuer(latest_version, installed_version)
 
     async def async_release_notes(self) -> str | None:
         return self.coordinator.release_notizen(self._app_id)

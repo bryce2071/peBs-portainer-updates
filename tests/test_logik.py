@@ -64,6 +64,8 @@ def test_version_normal(text: Any, erwartet: str | None) -> None:
         ("3.6.0-beta.1", "3.6.0", False),
         ("3.6.0-beta.2", "3.6.0-beta.1", True),
         ("3.6.0-rc.1", "3.6.0-beta.9", True),
+        ("1.31.0-ls1000", "1.31.0-ls999", True),
+        ("1.31.0-ls334", "1.31.0-ls335", False),
         ("2.20.0", "2.20", False),
         ("latest", "3.5.1", False),
         ("3.5.1", None, False),
@@ -331,3 +333,22 @@ def test_portainer_link() -> None:
     )
     assert logik.portainer_link("http://nas:9000", apps["2_mealie"], ids) == "http://nas:9000/#!/2/docker/stacks"
     assert logik.portainer_link("http://nas:9000", apps["2_portainer"], ids) == "http://nas:9000/#!/2/docker/containers"
+
+
+def test_anzeigename() -> None:
+    assert logik.anzeigename("paperless-ngx/paperless-ngx", "paperlessngx") == "Paperless-ngx"
+    assert logik.anzeigename("linuxserver/docker-freshrss", "freshrss") == "FreshRSS"
+    assert logik.anzeigename("linuxserver/docker-bookstack", "bookstack") == "Bookstack"
+    assert logik.anzeigename("Owner/meinTool", "stack") == "MeinTool"
+    assert logik.anzeigename(None, "werkzeug") == "Werkzeug"
+
+
+def test_portainer_version_einsetzen() -> None:
+    apps = logik.apps_bilden(
+        [container("portainer", "portainer/portainer-ce"), container("app", "example/app:latest", "app")]
+    )
+    logik.portainer_version_einsetzen(apps, "2.33.3")
+    assert apps["2_portainer"]["installiert"] == "2.33.3" and apps["2_portainer"]["installiert_quelle"] == "portainer"
+    assert apps["2_app"]["installiert"] is None
+    logik.portainer_version_einsetzen(apps, None)  # ohne Antwort bleibt alles, wie es ist
+    assert apps["2_portainer"]["installiert"] == "2.33.3"
