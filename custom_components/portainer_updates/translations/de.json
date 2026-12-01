@@ -52,6 +52,7 @@
         "menu_options": {
           "allgemein": "Wie oft nachsehen",
           "app_waehlen": "App anpassen",
+          "dsm": "Snapshot vor Updates (Zugang zur DSM)",
           "speichern": "Speichern und schließen"
         }
       },
@@ -89,10 +90,38 @@
           "hinweis": "Steht in der Karte bei dieser App, z. B. was du beim Update beachten musst.",
           "aus": "Keine Entität und kein Eintrag in der Karte für diese App."
         }
+      },
+      "dsm": {
+        "title": "Snapshot vor Updates",
+        "description": "Vor jedem Update legt die Integration einen Snapshot der Ordner an, in denen die App ihre Daten hat (meist docker) – über Snapshot Replication. Dafür braucht sie ein DSM-Konto mit Administratorrechten.\n\nStand: {stand}\n\nMit 2-Faktor-Anmeldung einmal den aktuellen Code aus der Authenticator-App eintragen. Die DSM merkt sich Home Assistant dann als vertrauenswürdiges Gerät, danach ist kein Code mehr nötig.\n\nAchtung: Nach 5 falschen Anmeldungen innerhalb von 60 Minuten sperrt die DSM die Adresse von Home Assistant (automatische Blockierung). Jedes „Absenden“ ist genau ein Versuch, ohne Wiederholung.\n\nGespeichert wird sofort, sobald die Anmeldung klappt.\n\nLetzte Meldung der DSM: {details}",
+        "data": {
+          "dsm_url": "Adresse der DSM",
+          "dsm_benutzer": "Benutzer",
+          "dsm_passwort": "Passwort",
+          "code": "2-Faktor-Code",
+          "dsm_ssl": "Zertifikat prüfen",
+          "entfernen": "Zugang entfernen"
+        },
+        "data_description": {
+          "dsm_url": "Mit https und Port, wie im Browser.",
+          "dsm_passwort": "Leer lassen, um das gespeicherte Passwort zu behalten.",
+          "code": "Nur bei der Einrichtung – oder wenn die DSM wieder danach fragt.",
+          "dsm_ssl": "Bei einem selbst ausgestellten Zertifikat ausschalten.",
+          "entfernen": "Dann gibt es vor Updates keinen Snapshot mehr."
+        }
       }
     },
     "error": {
-      "repo_ungueltig": "Bitte als Besitzer/Repo oder GitHub-Adresse angeben."
+      "repo_ungueltig": "Bitte als Besitzer/Repo oder GitHub-Adresse angeben.",
+      "passwort_fehlt": "Bitte das Passwort eintragen.",
+      "code_noetig": "Die DSM verlangt den 2-Faktor-Code.",
+      "code_falsch": "Der 2-Faktor-Code stimmt nicht oder ist abgelaufen – bitte den aktuellen eintragen.",
+      "dsm_zugang": "Benutzer oder Passwort stimmt nicht.",
+      "dsm_gesperrt": "Die DSM hat die Adresse von Home Assistant gesperrt (automatische Blockierung). Freigeben in der DSM: Systemsteuerung → Sicherheit → Schutz → Zulassen/Blockieren-Liste.",
+      "dsm_2fa_einrichten": "Für dieses Konto ist die 2-Faktor-Anmeldung Pflicht, aber noch nicht eingerichtet – bitte erst in der DSM einrichten.",
+      "dsm_kein_admin": "Dem Konto fehlen Rechte – für Snapshots braucht es Administratorrechte.",
+      "dsm_anmeldung": "Die DSM lehnt die Anmeldung ab: {details}",
+      "dsm_fehler": "{details}"
     },
     "abort": {
       "keine_apps": "Noch keine Apps gefunden – ist Portainer erreichbar?"
@@ -108,12 +137,37 @@
   "exceptions": {
     "nicht_eingerichtet": {
       "message": "peBs Portainer-Updates ist nicht eingerichtet oder noch nicht geladen."
+    },
+    "keine_app": {
+      "message": "{entity} gehört nicht zu peBs Portainer-Updates."
     }
   },
   "services": {
     "pruefen": {
       "name": "Jetzt prüfen",
       "description": "Fragt Portainer und GitHub sofort nach (sonst alle 15 Minuten bzw. je App alle 6 Stunden)."
+    },
+    "installieren": {
+      "name": "Update installieren",
+      "description": "Startet das Update einer App aus Portainer: neues Image laden, Stack stoppen, Snapshot (wahlweise), neue Version eintragen und starten. Läuft im Hintergrund, der Fortschritt steht an der Update-Entität und in der Karte. Läuft die App mit „latest“ ohne Update, trägt der Dienst stattdessen die laufende Version fest ein.",
+      "fields": {
+        "entity_id": {
+          "name": "App",
+          "description": "Update-Entität der App."
+        },
+        "version": {
+          "name": "Version",
+          "description": "Zur Kontrolle: muss zur angezeigten neuen Version passen."
+        },
+        "snapshot": {
+          "name": "Snapshot vorher",
+          "description": "Snapshot der Datenordner über die DSM (Zugang in den Optionen der Integration)."
+        },
+        "bestaetigt": {
+          "name": "Bestätigt",
+          "description": "Nötig bei einer neuen Hauptversion oder wenn die Release-Notes Anforderungen an Datenbank & Co. nennen."
+        }
+      }
     }
   }
 }

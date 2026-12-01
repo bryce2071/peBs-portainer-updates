@@ -352,3 +352,241 @@ def test_portainer_version_einsetzen() -> None:
     assert apps["2_app"]["installiert"] is None
     logik.portainer_version_einsetzen(apps, None)  # ohne Antwort bleibt alles, wie es ist
     assert apps["2_portainer"]["installiert"] == "2.33.3"
+
+
+# ---------------------------------------------------------------- Zwischenversionen und Abhängigkeiten
+
+
+def gh_release(tag: str, body: str = "", vorab: bool = False, entwurf: bool = False) -> dict:
+    return {
+        "tag_name": tag,
+        "name": tag,
+        "body": body,
+        "prerelease": vorab,
+        "draft": entwurf,
+        "html_url": f"https://github.com/x/y/releases/tag/{tag}",
+        "published_at": "2026-11-20T10:00:00Z",
+    }
+
+
+LISTE = [
+    gh_release("1.25.0-rc.1", vorab=True),
+    gh_release("1.24.0", "## Breaking changes\n- New config format"),
+    gh_release("1.23.2", "- Requires PostgreSQL 17 or newer\n- chore(deps): bump redis from 7 to 8"),
+    gh_release("1.23.1", "Fixes"),
+    gh_release("1.23.1", "doppelt"),
+    gh_release("1.23.0", "läuft"),
+    gh_release("1.22.0", "alt"),
+    gh_release("entwurf", entwurf=True),
+]
+
+
+def test_zwischen_releases() -> None:
+    zwischen = logik.zwischen_releases(LISTE, "1.23.0", "1.24.0")
+    assert [r["version"] for r in zwischen] == ["1.24.0", "1.23.2", "1.23.1"]
+    assert logik.zwischen_releases(None, "1.0", "2.0") == []
+    notizen = logik.notizen_zusammenfassen(zwischen)
+    assert notizen.index("## 1.24.0") < notizen.index("## 1.23.2") < notizen.index("## 1.23.1")
+    assert "_veröffentlicht 2026-11-20_" in notizen and "\n\n---\n\n" in notizen
+
+
+def test_release_liste_unvollstaendig() -> None:
+    viele = [gh_release(f"2.{i}.0") for i in range(50, 0, -1)]
+    assert logik.release_liste_unvollstaendig(viele, "1.0.0") is True
+    assert logik.release_liste_unvollstaendig(viele, "2.10.0") is False
+    assert logik.release_liste_unvollstaendig(viele[:10], "1.0.0") is False  # weniger als eine volle Seite
+
+
+def test_abhaengigkeiten_pruefen() -> None:
+    funde = logik.abhaengigkeiten_pruefen(logik.zwischen_releases(LISTE, "1.23.0", "1.24.0"))
+    assert funde == [
+        {"version": "1.24.0", "text": "Breaking changes", "art": "breaking", "sperrt": False},
+        {"version": "1.23.2", "text": "Requires PostgreSQL 17 or newer", "art": "begleiter", "sperrt": True},
+    ]
+    # Datenbank nur erwähnt, ohne Anforderung → kein Fund; Bot-Updates zählen nie
+    ruhig = [{"version": "2.0.0", "notizen": "Faster Redis cache\nBump postgres driver (requires nothing)"}]
+    assert logik.abhaengigkeiten_pruefen(ruhig) == []
+    deutsch = [{"version": "2.0.0", "notizen": "* Benötigt mindestens MariaDB 11"}]
+    assert logik.abhaengigkeiten_pruefen(deutsch)[0]["sperrt"] is True
+
+
+@pytest.mark.parametrize(
+    ("alt", "neu", "erwartet"),
+    [
+        ("3.5.1", "4.0.0", True),
+        ("3.5.1", "3.6.0", False),
+        ("0.36.4", "0.37.0", True),
+        ("0.36.4", "0.36.5", False),
+        ("1.23.0", "1.24.0", False),
+        (None, "2.0.0", False),
+    ],
+)
+def test_hauptversionssprung(alt: Any, neu: Any, erwartet: bool) -> None:
+    assert logik.ist_hauptversionssprung(alt, neu) is erwartet
+
+
+def test_hauptversionen_der_begleiter() -> None:
+    assert logik.hauptversion_aus_tag("16") == 16
+    assert logik.hauptversion_aus_tag("17-3.5-alpine") == 17
+    assert logik.hauptversion_aus_tag("7.4-alpine") == 7
+    assert logik.hauptversion_aus_tag("latest") is None
+    assert logik.hauptversion_aus_tag("2024.11.0") is None
+    tags = ["18beta1", "19-rc1-bookworm", "18-bookworm", "17", "latest", "9.0-rc1"]
+    assert logik.hoechste_hauptversion(tags) == 18
+    assert logik.hoechste_hauptversion(["latest", "alpine"]) is None
+
+    weitere = [
+        {"name": "db", "image": "postgres:16", "datenbank": True},
+        {"name": "redis", "image": "redis:latest"},
+        {"name": "sidekiq", "image": "freikin/dawarich:0.36.1"},
+        {"name": "gotenberg", "image": "gotenberg/gotenberg:8.7"},
+    ]
+    hub = {"library/postgres": 18, "freikin/dawarich": 1, "gotenberg/gotenberg": 8}
+    logik.begleiter_bewerten(weitere, hub, "freikin/dawarich:0.36.1")
+    assert (weitere[0]["hauptversion"], weitere[0]["neue_hauptversion"]) == (16, 18)
+    assert weitere[1]["hauptversion"] is None and weitere[1]["neue_hauptversion"] is None
+    # gleiches Image wie die App (Sidekiq) → kein eigener Hinweis
+    assert weitere[2]["gleiches_image"] is True and weitere[2]["neue_hauptversion"] is None
+    assert weitere[3]["neue_hauptversion"] is None  # schon die neueste Hauptversion
+
+
+# ---------------------------------------------------------------- Installieren
+
+
+def install_app(**werte: Any) -> dict[str, Any]:
+    app = {
+        "id": "2_dawarich",
+        "art": "stack",
+        "stack": "dawarich",
+        "stack_id": 5,
+        "image": "freikin/dawarich:1.23.0",
+        "image_name": "freikin/dawarich",
+        "installiert": "1.23.0",
+        "neueste": "1.24.0",
+        "neuestes_tag": "1.24.0",
+        "update": True,
+        "neues_image": "freikin/dawarich:1.24.0",
+        "beweglich": False,
+        "repo": "Freika/dawarich",
+        "zustand": "running",
+    }
+    app.update(werte)
+    return app
+
+
+def test_install_planen() -> None:
+    app = install_app()
+    logik.install_planen(app, True)
+    assert app["installierbar"] and app["install_aktion"] == "update" and app["install_ziel"] == "1.24.0"
+    assert app["install_image"] == "freikin/dawarich:1.24.0" and app["snapshot_bereit"] is True
+
+    # läuft mit latest, Version bekannt → feste Version eintragen
+    app = install_app(
+        image="freshrss/freshrss:latest",
+        image_name="freshrss/freshrss",
+        installiert="1.24.3",
+        neueste="1.24.3",
+        neuestes_tag="1.24.3",
+        update=False,
+        neues_image=None,
+        beweglich=True,
+        repo="FreshRSS/FreshRSS",
+    )
+    logik.install_planen(app, False)
+    assert app["install_aktion"] == "festschreiben" and app["install_image"] == "freshrss/freshrss:1.24.3"
+
+    for werte, grund in [
+        ({"art": "container", "stack_id": None}, "Nur Stacks"),
+        ({"stack_id": None}, "Nur Stacks"),
+        ({"installiert": None}, "unbekannt"),
+        ({"zustand": "gestoppt"}, "gestoppt"),
+        ({"image": "portainer/portainer-ce:2.33.3"}, "Portainer"),
+    ]:
+        app = install_app(**werte)
+        logik.install_planen(app, True)
+        assert not app["installierbar"] and grund in app["install_grund"], werte
+
+    # nichts zu tun: aktuell und feste Version
+    app = install_app(update=False, neues_image=None)
+    logik.install_planen(app, True)
+    assert not app["installierbar"] and app["install_grund"] is None
+
+
+def test_image_ersetzen() -> None:
+    datei = (
+        "services:\n"
+        "  app:\n"
+        "    image: freikin/dawarich:1.23.0\n"
+        "  sidekiq:\n"
+        '    image: "freikin/dawarich:1.23.0"  # gleiches Image\n'
+        "  alt:\n"
+        "    image: freikin/dawarich:1.23.0-rc.1\n"
+        "  db:\n"
+        "    image: postgis/postgis:17-3.5-alpine\n"
+    )
+    neu, anzahl = logik.image_ersetzen(datei, "freikin/dawarich:1.23.0", "freikin/dawarich:1.24.0")
+    assert anzahl == 2
+    assert neu.count("freikin/dawarich:1.24.0") == 2 and "freikin/dawarich:1.23.0-rc.1" in neu
+    assert "postgis/postgis:17-3.5-alpine" in neu
+
+    # latest: mit und ohne Tag geschrieben, nicht in längeren Namen
+    datei = (
+        "a:\n  image: freshrss/freshrss\n"
+        "b:\n  image: 'freshrss/freshrss:latest'\n"
+        "c:\n  image: freshrss/freshrss-extra:latest\n"
+    )
+    neu, anzahl = logik.image_ersetzen(datei, "freshrss/freshrss:latest", "freshrss/freshrss:1.24.3")
+    assert anzahl == 2 and "freshrss/freshrss-extra:latest" in neu
+    assert "image: freshrss/freshrss:1.24.3\n" in neu and "'freshrss/freshrss:1.24.3'" in neu
+
+    # Registry davor geschrieben → passt nicht (dann bricht das Update vor jeder Änderung ab)
+    assert logik.image_ersetzen("image: docker.io/freikin/dawarich:1.23.0\n", "freikin/dawarich:1.23.0", "x")[1] == 0
+    assert logik.image_ersetzen("image: x\n", "sha256:abc", "y") == ("image: x\n", 0)
+
+
+def test_freigaben_und_bereit() -> None:
+    container = [
+        {"Mounts": [{"Type": "bind", "Source": "/volume1/docker/dawarich/db"}]},
+        {"Mounts": [{"Type": "bind", "Source": "/volume2/fotos"}, {"Type": "volume", "Source": "/volume1/@docker/x"}]},
+        {"Mounts": [{"Type": "bind", "Source": "/etc/localtime"}]},
+    ]
+    assert logik.freigaben_aus_mounts(container) == ["docker", "fotos"]
+
+    def c(name: str, zustand: str, status: str, image: str = "x") -> dict[str, Any]:
+        return {"Names": [f"/{name}"], "State": zustand, "Status": status, "Image": image}
+
+    assert logik.container_bereit([]) == ("wartet", "noch keine Container")
+    assert logik.container_bereit([c("app", "running", "Up 5 seconds")])[0] == "bereit"
+    assert logik.container_bereit([c("app", "running", "Up 5 seconds (health: starting)")])[0] == "wartet"
+    assert logik.container_bereit([c("app", "running", "Up 1 minute (unhealthy)")])[0] == "wartet"
+    assert logik.container_bereit([c("app", "created", "Created")])[0] == "wartet"
+    assert logik.container_bereit([c("app", "exited", "Exited (1) 3 seconds ago")])[0] == "fehler"
+    # einmalige Aufgabe (Migration), sauber beendet → in Ordnung; die App selbst nicht
+    fertig = [c("app", "running", "Up 1 minute"), c("migrate", "exited", "Exited (0) 30 seconds ago")]
+    assert logik.container_bereit(fertig, "app")[0] == "bereit"
+    assert logik.container_bereit([c("app", "exited", "Exited (0) 1 second ago")], "app")[0] == "fehler"
+
+    assert logik.gleiches_image("docker.io/freshrss/freshrss:1.24.3", "freshrss/freshrss:1.24.3")
+    assert logik.gleiches_image("freshrss/freshrss", "freshrss/freshrss:latest")
+    assert not logik.gleiches_image("freshrss/freshrss:1.24.2", "freshrss/freshrss:1.24.3")
+
+
+def test_gestoppte_behalten() -> None:
+    vorher = {
+        "2_dawarich": {**install_app(), "notizen": "alt", "zustand": "running"},
+        "2_weg": {"id": "2_weg", "art": "stack", "stack": "weg", "umgebung_id": 2},
+        "2_einzeln": {"id": "2_einzeln", "art": "container", "umgebung_id": 2},
+    }
+    vorher["2_dawarich"]["umgebung_id"] = 2
+    apps: dict[str, dict[str, Any]] = {}
+    logik.gestoppte_behalten(apps, vorher, {(2, "dawarich"): 5}, set())
+    assert list(apps) == ["2_dawarich"]
+    assert apps["2_dawarich"]["zustand"] == "gestoppt" and "notizen" not in apps["2_dawarich"]
+    # mitten im Update bleibt die App auch ohne Stack-Eintrag
+    apps = {}
+    logik.gestoppte_behalten(apps, vorher, {}, {"2_einzeln"})
+    assert list(apps) == ["2_einzeln"]
+    app = logik.release_einbauen(apps["2_einzeln"] | {"image_name": "x", "container": "c"}, None)
+    assert "Der Container c ist gestoppt." in app["hinweise"]
+    app = logik.release_einbauen(vorher["2_dawarich"] | {"zustand": "gestoppt"}, None)
+    assert "Der Stack dawarich ist gestoppt." in app["hinweise"]

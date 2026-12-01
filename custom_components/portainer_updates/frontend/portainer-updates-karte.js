@@ -6,6 +6,10 @@
  * Aufgeklappt nur, wenn eine neuere Version da ist als die installierte; die Update-Hinweise stehen immer drin.
  * Wer einen Bereich von Hand auf- oder zuklappt, behält das auf diesem Gerät – bis die nächste Version erscheint.
  *
+ * Installieren: Knopf „Update starten“ (bzw. „Feste Version eintragen“) mit Rückfrage direkt im Bereich – Snapshot ja/nein,
+ * bei neuer Hauptversion oder Anforderungen an Datenbank & Co. ein Haken zum Bestätigen. Während des Updates zeigt der
+ * Bereich einen Fortschrittsbalken und die Schritte; der laufende Schritt blinkt, bis er erledigt ist.
+ *
  * type: custom:portainer-updates-karte
  * titel: App-Updates            # optional
  * icon: mdi:package-up          # optional
@@ -16,11 +20,19 @@
 (() => {
   const TAG = "portainer-updates-karte";
   const EDITOR_TAG = "portainer-updates-karte-editor";
-  const VERSION = "1.0.1";
+  const VERSION = "1.1.0";
   if (customElements.get(TAG)) return;
 
   const MARKER = "portainer_updates";
   const DIENST = ["portainer_updates", "pruefen"];
+  const DIENST_INSTALLIEREN = ["portainer_updates", "installieren"];
+  const SCHRITT_ICONS = {
+    offen: "mdi:circle-outline",
+    laeuft: "mdi:loading",
+    fertig: "mdi:check-circle",
+    uebersprungen: "mdi:minus-circle-outline",
+    fehler: "mdi:close-circle",
+  };
   const ICON_ZU = "mdi:chevron-double-down";
   const ICON_AUF = "mdi:chevron-double-up";
   const ICONS = {
@@ -73,6 +85,58 @@
       align-items: center; }
     .knopf:hover { background: var(--secondary-background-color); }
     .knopf ha-icon { --mdc-icon-size: 18px; }
+    .knopf.haupt { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: transparent; }
+    .knopf.haupt:hover { filter: brightness(1.08); background: var(--primary-color); }
+    .knopf:disabled { opacity: 0.45; cursor: default; filter: none; }
+    .klein { font-size: 0.9em; }
+    .fehlertext { color: var(--error-color, #db4437); }
+    .gut { color: var(--success-color, #4caf50); }
+    .warnung { color: var(--warning-color, #ff9800); }
+
+    /* Rückfrage vor dem Update */
+    .bestaetigen { border: 1px solid var(--primary-color); border-radius: 12px; padding: 12px 14px; display: flex;
+      flex-direction: column; gap: 10px; }
+    .haken { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+    .haken input { width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--primary-color); flex: none; }
+    .haken.gesperrt { color: var(--secondary-text-color); cursor: default; }
+
+    /* Fortschritt */
+    .lauf { display: flex; flex-direction: column; gap: 10px; padding-bottom: 12px;
+      border-bottom: 1px solid var(--divider-color); }
+    .lauf-kopf { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+    .lauf-kopf > ha-icon { --mdc-icon-size: 22px; color: var(--primary-color); }
+    .lauf.fertig .lauf-kopf > ha-icon { color: var(--success-color, #4caf50); }
+    .lauf.fehler .lauf-kopf > ha-icon { color: var(--error-color, #db4437); }
+    .lauf-kopf .rechts { margin-left: auto; color: var(--secondary-text-color); font-weight: 400;
+      font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 4px; }
+    .lauf-kopf .weg { background: none; border: none; padding: 2px; cursor: pointer; color: var(--secondary-text-color);
+      display: inline-flex; border-radius: 50%; }
+    .lauf-kopf .weg:hover { background: var(--secondary-background-color); }
+    .lauf-kopf .weg ha-icon { --mdc-icon-size: 18px; }
+    .balken { height: 10px; border-radius: 5px; background: var(--secondary-background-color); overflow: hidden; }
+    .balken > div { height: 100%; width: 0; border-radius: 5px; background-color: var(--primary-color);
+      transition: width 0.8s ease; }
+    .lauf.laeuft .balken > div { background-image: linear-gradient(90deg, transparent 0%,
+      rgba(255, 255, 255, 0.35) 50%, transparent 100%); background-size: 200% 100%;
+      animation: schimmern 1.8s linear infinite; }
+    .lauf.fertig .balken > div { background-color: var(--success-color, #4caf50); }
+    .lauf.fehler .balken > div { background-color: var(--error-color, #db4437); }
+    .schritte { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+    .schritt { display: flex; gap: 10px; align-items: flex-start; margin: 0; }
+    .schritt ha-icon { --mdc-icon-size: 20px; flex: none; color: var(--secondary-text-color); }
+    .schritt.offen, .schritt.uebersprungen { color: var(--secondary-text-color); }
+    .schritt.fertig ha-icon { color: var(--success-color, #4caf50); }
+    .schritt.fehler, .schritt.fehler ha-icon { color: var(--error-color, #db4437); }
+    .schritt.laeuft { font-weight: 500; color: var(--primary-color); }
+    .schritt.laeuft ha-icon { color: var(--primary-color); animation: drehen 1s linear infinite; }
+    .schritt.laeuft .text { animation: blinken 1.2s ease-in-out infinite; }
+    @keyframes blinken { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
+    @keyframes drehen { to { transform: rotate(360deg); } }
+    @keyframes schimmern { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+    @media (prefers-reduced-motion: reduce) {
+      .schritt.laeuft ha-icon, .lauf.laeuft .balken > div { animation: none; }
+      .schritt.laeuft .text { animation-duration: 2s; }
+    }
   `;
 
   // ---------- Hilfen ----------
@@ -129,6 +193,14 @@
     }
   }
 
+  function haken(text, an, aendern, gesperrt) {
+    const feld = el("input", { type: "checkbox" });
+    feld.checked = !!an;
+    feld.disabled = !!gesperrt;
+    feld.addEventListener("change", () => aendern(feld.checked));
+    return el("label", { class: gesperrt ? "haken gesperrt" : "haken" }, feld, el("span", {}, text));
+  }
+
   function datum(iso) {
     if (!iso) return "";
     const d = new Date(iso);
@@ -175,6 +247,7 @@
       this._id = `pu-${Math.random().toString(36).slice(2, 10)}`;
       this._bereiche = new Map(); // entity_id → {wurzel, kopf, inhalt, kopfSig, inhaltSig}
       this._notizen = new Map(); // entity_id@version → Promise<string|null>
+      this._bestaetigen = new Map(); // entity_id → Zustand der Rückfrage vor dem Update
       this._preview = false;
       this.shadowRoot.addEventListener("ll-custom", (ev) => this._llCustom(ev));
     }
@@ -355,8 +428,10 @@
         const anzahl = mitUpdate.length;
         const teil = anzahl === 0 ? "Alles aktuell" : anzahl === 1 ? "1 Update verfügbar" : `${anzahl} Updates verfügbar`;
         const geprueft = alle.map((st) => st.attributes.geprueft).find(Boolean);
+        const laeuft = alle.find((st) => this._laeuft(st));
         text = `${teil} · ${alle.length} ${alle.length === 1 ? "App" : "Apps"}`;
-        if (geprueft) text += ` · zuletzt geprüft ${zeitpunkt(geprueft)}`;
+        if (laeuft) text += ` · Update läuft: ${laeuft.attributes.title || laeuft.entity_id} (${laeuft.attributes.lauf.prozent} %)`;
+        else if (geprueft) text += ` · zuletzt geprüft ${zeitpunkt(geprueft)}`;
       }
       if (this._zusammenfassung.textContent !== text) this._zusammenfassung.textContent = text;
       this._zusammenfassung.hidden = !text;
@@ -368,9 +443,23 @@
       return `${TAG}:${st.entity_id}:${st.attributes.latest_version || ""}`;
     }
 
+    _laeuft(st) {
+      const lauf = st.attributes.lauf;
+      return !!(lauf && lauf.status === "laeuft");
+    }
+
+    // Ergebnis eines Updates bleibt sichtbar, bis man es wegklickt (oder 12 Stunden vergangen sind)
+    _laufSichtbar(st) {
+      const lauf = st.attributes.lauf;
+      if (!lauf) return false;
+      return this._laeuft(st) || lesen(`${TAG}:${st.entity_id}:lauf:${lauf.start}`) !== true;
+    }
+
     _istOffen(st) {
+      if (this._laeuft(st) || this._bestaetigen.has(st.entity_id)) return true;
       const gemerkt = lesen(this._schluessel(st));
       if (gemerkt !== null) return gemerkt;
+      if (this._laufSichtbar(st)) return true;
       return st.state === "on";
     }
 
@@ -380,6 +469,7 @@
       if (st.state === "unavailable") return `${name} · nicht erreichbar`;
       const inst = a.installed_version;
       const neu = a.latest_version;
+      if (this._laeuft(st)) return `${name} · wird aktualisiert (${a.lauf.prozent} %)`;
       if (st.state === "on") return `${name} · ${inst} → ${neu}`;
       if (inst) return `${name} · ${inst}`;
       return `${name} · Version unbekannt`;
@@ -420,7 +510,11 @@
         if (b.inhalt) b.inhalt.hidden = true;
         return;
       }
-      const inhaltSig = JSON.stringify([st.state, st.attributes]);
+      // ohne Fortschritt und Prüfzeit vergleichen – sonst würde der ganze Bereich bei jedem Schritt neu gezeichnet
+      const { lauf, in_progress, update_percentage, geprueft, ...rest } = st.attributes;
+      const laufZeigen = this._laufSichtbar(st);
+      const rueckfrage = this._bestaetigen.get(st.entity_id);
+      const inhaltSig = JSON.stringify([st.state, rest, laufZeigen && lauf.status, rueckfrage ? rueckfrage.stand : 0]);
       if (!b.inhalt || inhaltSig !== b.inhaltSig) {
         const neu = this._inhalt(st);
         if (b.inhalt) b.inhalt.replaceWith(neu);
@@ -428,7 +522,95 @@
         b.inhalt = neu;
         b.inhaltSig = inhaltSig;
       }
+      if (laufZeigen) {
+        if (!b.lauf || b.lauf._start !== lauf.start) b.lauf = this._laufAufbau(st);
+        this._laufAktualisieren(b.lauf, lauf);
+        if (b.inhalt.firstChild !== b.lauf) b.inhalt.prepend(b.lauf);
+      } else if (b.lauf) {
+        b.lauf.remove();
+        b.lauf = null;
+      }
       b.inhalt.hidden = false;
+    }
+
+    // ---------- Fortschritt eines Updates ----------
+
+    _laufAufbau(st) {
+      const lauf = st.attributes.lauf;
+      const box = el("div", { class: "lauf" });
+      box._start = lauf.start;
+      box._icon = el("ha-icon", { icon: "mdi:progress-upload" });
+      box._titel = el("span");
+      box._rechts = el("span", { class: "rechts" });
+      box._weg = el(
+        "button",
+        {
+          class: "weg",
+          title: "Ausblenden",
+          onclick: () => {
+            schreiben(`${TAG}:${st.entity_id}:lauf:${lauf.start}`, true);
+            this._aktualisieren();
+          },
+        },
+        el("ha-icon", { icon: "mdi:close" })
+      );
+      box._prozent = el("span");
+      box._rechts.append(box._prozent, box._weg);
+      box._balken = el("div");
+      box._liste = el("ul", { class: "schritte" });
+      box._zeilen = new Map();
+      for (const s of lauf.schritte || []) {
+        const icon = el("ha-icon");
+        const text = el("span", { class: "text" });
+        const zeile = el("li", { class: "schritt" }, icon, text);
+        box._zeilen.set(s.id, { zeile, icon, text });
+        box._liste.append(zeile);
+      }
+      box._meldung = el("div");
+      box._rueckweg = el("div", { class: "hinweis" }, el("ha-icon", { icon: "mdi:backup-restore" }), el("span"));
+      box.append(
+        el("div", { class: "lauf-kopf" }, box._icon, box._titel, box._rechts),
+        el("div", { class: "balken" }, box._balken),
+        box._liste,
+        box._meldung,
+        box._rueckweg
+      );
+      return box;
+    }
+
+    _laufAktualisieren(box, lauf) {
+      const fest = lauf.aktion === "festschreiben";
+      const status = lauf.status || "laeuft";
+      box.className = `lauf ${status}`;
+      let titel;
+      if (status === "laeuft") titel = fest ? `Feste Version ${lauf.ziel} wird eingetragen …` : `Update auf ${lauf.ziel} läuft …`;
+      else if (status === "fertig") titel = fest ? `Feste Version ${lauf.ziel} eingetragen` : `Update auf ${lauf.ziel} fertig`;
+      else titel = fest ? "Feste Version eintragen abgebrochen" : `Update auf ${lauf.ziel} abgebrochen`;
+      box._titel.textContent = titel;
+      box._icon.setAttribute(
+        "icon",
+        status === "laeuft" ? "mdi:progress-upload" : status === "fertig" ? "mdi:check-circle" : "mdi:alert-circle"
+      );
+      box._prozent.textContent = status === "laeuft" ? `${lauf.prozent || 0} %` : zeitpunkt(lauf.ende);
+      box._weg.hidden = status === "laeuft";
+      box._balken.style.width = `${status === "fertig" ? 100 : Math.max(3, lauf.prozent || 0)}%`;
+      for (const s of lauf.schritte || []) {
+        const z = box._zeilen.get(s.id);
+        if (!z) continue;
+        const klasse = `schritt ${s.status}`;
+        if (z.zeile.className !== klasse) z.zeile.className = klasse; // neuer Zustand → das Blinken springt weiter
+        const icon = SCHRITT_ICONS[s.status] || SCHRITT_ICONS.offen;
+        if (z.icon.getAttribute("icon") !== icon) z.icon.setAttribute("icon", icon);
+        if (z.text.textContent !== s.text) z.text.textContent = s.text;
+      }
+      const teile = [];
+      if (status !== "laeuft" && lauf.meldung) teile.push(lauf.meldung);
+      if (status === "fertig" && (lauf.snapshots || []).length) teile.push(`Snapshot: ${lauf.snapshots.join(", ")}.`);
+      box._meldung.className = status === "fehler" ? "fehlertext" : status === "fertig" ? "gut" : "";
+      box._meldung.textContent = teile.join(" ");
+      box._meldung.hidden = !teile.length;
+      box._rueckweg.lastChild.textContent = lauf.rueckweg || "";
+      box._rueckweg.hidden = !lauf.rueckweg;
     }
 
     _inhalt(st) {
@@ -486,44 +668,162 @@
       // Release-Notes
       if (neuer) {
         const ziel = el("div", { class: "notizen-inhalt", text: "Release-Notes werden geladen …" });
+        const anzahl = (a.zwischenversionen || []).length;
+        const ueberschrift =
+          update && anzahl > 1
+            ? `Was ist neu seit ${a.installed_version} (${anzahl} Versionen)`
+            : `Was ist neu in ${a.latest_version}`;
         const details = el(
           "details",
-          { class: "notizen", open: update && !uebersprungen },
-          el("summary", {}, el("ha-icon", { icon: "mdi:chevron-right" }), `Was ist neu in ${a.latest_version}`),
+          { class: "notizen", open: update && !uebersprungen && !this._laeuft(st) },
+          el("summary", {}, el("ha-icon", { icon: "mdi:chevron-right" }), ueberschrift),
           ziel
         );
         karte.append(details);
         this._notizenEinsetzen(st, ziel);
       }
 
-      // Anleitung
-      if ((a.anleitung || []).length) {
-        const liste = el("ol");
-        for (const schritt of a.anleitung) liste.append(el("li", {}, mitCode(schritt, [a.neues_image, a.image])));
-        karte.append(
-          el(
-            "div",
-            { class: "block" },
-            el("div", { class: "titel", text: "So aktualisierst du" }),
-            liste,
-            a.tipp ? el("div", { class: "tipp", text: a.tipp }) : ""
-          )
-        );
+      // Vor dem Update prüfen: neue Hauptversion, Anforderungen aus den Release-Notes aller Zwischenversionen
+      const funde = a.abhaengigkeiten || [];
+      if (update && (funde.length || a.hauptversionssprung || a.zwischen_unvollstaendig)) {
+        const block = el("div", { class: "block" }, el("div", { class: "titel", text: "Vor dem Update prüfen" }));
+        if (a.hauptversionssprung) {
+          block.append(
+            el(
+              "div",
+              { class: "hinweis" },
+              el("ha-icon", { icon: "mdi:numeric-1-box-multiple-outline" }),
+              el("span", {
+                text: `Neue Hauptversion (${a.installed_version} → ${a.latest_version}) – oft mit Breaking Changes. Bitte die Release-Notes lesen.`,
+              })
+            )
+          );
+        }
+        if (funde.length) {
+          const liste = el("ul");
+          for (const f of funde) {
+            liste.append(
+              el(
+                "li",
+                { class: f.sperrt ? "fehlertext" : "" },
+                f.sperrt ? "Begleiter: " : "Breaking: ",
+                el("b", { text: f.version || "" }),
+                ` – ${f.text}`
+              )
+            );
+          }
+          block.append(liste);
+          if (funde.some((f) => f.sperrt)) {
+            block.append(
+              el("div", {
+                class: "tipp",
+                text: "Rot = die Release-Notes nennen Anforderungen an Datenbank, Redis & Co. Erst prüfen, ob deine Begleiter-Container passen (unten), dann beim Starten bestätigen.",
+              })
+            );
+          }
+        }
+        if (a.zwischen_unvollstaendig) {
+          block.append(
+            el("div", {
+              class: "tipp",
+              text: "Die installierte Version ist älter als die letzten 50 Releases – nicht alle Zwischenversionen ließen sich prüfen.",
+            })
+          );
+        }
+        karte.append(block);
       }
 
       // Begleiter im Stack
       if ((a.weitere || []).length) {
         const liste = el("ul");
         for (const c of a.weitere) {
+          let zusatz = "";
+          if (c.gleiches_image) zusatz = " – gleiches Image wie die App, wird mit aktualisiert";
+          else if (c.neue_hauptversion)
+            zusatz = el("span", {
+              class: "warnung",
+              text: ` – Hauptversion ${c.neue_hauptversion} verfügbar (läuft: ${c.hauptversion})${
+                c.datenbank ? ", Wechsel nur mit Datenbank-Migration nach Anleitung der App" : ""
+              }`,
+            });
           liste.append(
-            el("li", {}, `${c.name}: `, el("code", { text: c.image }), c.zustand && c.zustand !== "running" ? ` (${c.zustand})` : "")
+            el(
+              "li",
+              {},
+              `${c.name}: `,
+              el("code", { text: c.image }),
+              c.zustand && c.zustand !== "running" ? ` (${c.zustand})` : "",
+              zusatz
+            )
           );
         }
         karte.append(el("div", { class: "block" }, el("div", { class: "titel", text: "Weitere Container im Stack" }), liste));
       }
 
+      // Anleitung (von Hand)
+      if ((a.anleitung || []).length) {
+        const liste = el("ol");
+        for (const schritt of a.anleitung) liste.append(el("li", {}, mitCode(schritt, [a.neues_image, a.image])));
+        const vonHand = el(
+          "div",
+          { class: "block" },
+          el("div", { class: "titel", text: a.installierbar ? "Von Hand aktualisieren" : "So aktualisierst du" }),
+          liste,
+          a.tipp ? el("div", { class: "tipp", text: a.tipp }) : ""
+        );
+        if (a.installierbar && !update) {
+          // ohne Update nur zum Nachlesen – zugeklappt
+          karte.append(
+            el(
+              "details",
+              { class: "notizen" },
+              el("summary", {}, el("ha-icon", { icon: "mdi:chevron-right" }), "Von Hand aktualisieren"),
+              el("div", { class: "notizen-inhalt" }, liste, a.tipp ? el("div", { class: "tipp", text: a.tipp }) : "")
+            )
+          );
+        } else {
+          karte.append(vonHand);
+        }
+      }
+
+      // Installieren: Rückfrage oder Grund, warum es nicht geht
+      const rueckfrage = this._bestaetigen.get(st.entity_id);
+      if (rueckfrage && a.installierbar && !this._laeuft(st)) {
+        karte.append(this._rueckfrage(st, rueckfrage));
+      } else if (!a.installierbar && a.install_grund) {
+        karte.append(
+          el("div", { class: "hinweis info" }, el("ha-icon", { icon: "mdi:information-outline" }), el("span", { text: a.install_grund }))
+        );
+      }
+
       // Knöpfe
       const knoepfe = el("div", { class: "knoepfe" });
+      if (a.installierbar && !rueckfrage && !this._laeuft(st)) {
+        const fest = a.install_aktion === "festschreiben";
+        const anderes = !!a.installation_laeuft;
+        knoepfe.append(
+          el(
+            "button",
+            {
+              class: fest ? "knopf" : "knopf haupt",
+              disabled: anderes,
+              title: anderes ? "Es läuft gerade ein anderes Update." : null,
+              onclick: () => {
+                this._bestaetigen.set(st.entity_id, {
+                  stand: Date.now(),
+                  snapshot: !fest && !!a.snapshot_bereit,
+                  gelesen: false,
+                  begleiter: false,
+                  fehler: "",
+                });
+                this._aktualisieren();
+              },
+            },
+            el("ha-icon", { icon: fest ? "mdi:pin-outline" : "mdi:package-up" }),
+            fest ? `Feste Version ${a.install_ziel} eintragen` : `Update auf ${a.install_ziel} starten`
+          )
+        );
+      }
       if (update) {
         knoepfe.append(
           el(
@@ -556,6 +856,125 @@
       }
       if (knoepfe.children.length) karte.append(knoepfe);
       return karte;
+    }
+
+    // ---------- Rückfrage vor dem Update ----------
+
+    _rueckfrage(st, z) {
+      const a = st.attributes;
+      const fest = a.install_aktion === "festschreiben";
+      const funde = a.abhaengigkeiten || [];
+      const box = el("div", { class: "bestaetigen" });
+      if (fest) {
+        box.append(
+          el("div", { class: "titel", text: `Feste Version ${a.install_ziel} eintragen?` }),
+          el(
+            "div",
+            {},
+            mitCode(
+              `Im Stack wird ${a.image} durch ${a.install_image} ersetzt und die App neu gestartet. Die Version bleibt gleich – deshalb ohne Stoppen und Snapshot. Dauert meist unter einer Minute.`,
+              [a.install_image, a.image]
+            )
+          )
+        );
+      } else {
+        box.append(
+          el("div", { class: "titel", text: `Update auf ${a.install_ziel} starten?` }),
+          el(
+            "div",
+            {},
+            mitCode(
+              `Ablauf: neues Image laden (die App läuft noch) → Stack stoppen → Snapshot → im Stack ${a.image} durch ${a.install_image} ersetzen und starten → warten, bis alles läuft. Die App ist dabei ein paar Minuten nicht erreichbar.`,
+              [a.install_image, a.image]
+            )
+          )
+        );
+      }
+      const pflicht = [];
+      if (!fest) {
+        box.append(
+          haken(
+            a.snapshot_bereit
+              ? "Vorher Snapshot vom docker-Ordner (empfohlen)"
+              : "Snapshot – dafür in den Optionen der Integration den Zugang zur DSM einrichten",
+            z.snapshot,
+            (an) => {
+              z.snapshot = an;
+              pruefen();
+            },
+            !a.snapshot_bereit
+          )
+        );
+        if (a.hauptversionssprung) {
+          pflicht.push("gelesen");
+          box.append(
+            haken("Neue Hauptversion – ich habe die Breaking Changes gelesen.", z.gelesen, (an) => {
+              z.gelesen = an;
+              pruefen();
+            })
+          );
+        }
+        if (funde.some((f) => f.sperrt)) {
+          pflicht.push("begleiter");
+          box.append(
+            haken("Anforderungen an Datenbank & Co. (oben rot) geprüft – die Begleiter passen.", z.begleiter, (an) => {
+              z.begleiter = an;
+              pruefen();
+            })
+          );
+        }
+      }
+      const fehler = el("div", { class: "fehlertext", text: z.fehler || "" });
+      fehler.hidden = !z.fehler;
+      const starten = el(
+        "button",
+        { class: "knopf haupt", onclick: () => this._installieren(st, z, starten, fehler) },
+        el("ha-icon", { icon: fest ? "mdi:pin-outline" : "mdi:play" }),
+        fest ? "Eintragen" : "Update starten"
+      );
+      const abbrechen = el(
+        "button",
+        {
+          class: "knopf",
+          onclick: () => {
+            this._bestaetigen.delete(st.entity_id);
+            this._aktualisieren();
+          },
+        },
+        "Abbrechen"
+      );
+      const pruefen = () => {
+        starten.disabled = !!z.sendet || !!a.installation_laeuft || pflicht.some((k) => !z[k]);
+      };
+      pruefen();
+      box.append(fehler, el("div", { class: "knoepfe" }, starten, abbrechen));
+      if (a.installation_laeuft) {
+        box.append(el("div", { class: "tipp", text: "Es läuft gerade ein anderes Update – bitte warten, bis es fertig ist." }));
+      }
+      return box;
+    }
+
+    async _installieren(st, z, knopf, fehlerFeld) {
+      const a = st.attributes;
+      z.sendet = true;
+      knopf.disabled = true;
+      fehlerFeld.hidden = true;
+      try {
+        await this._hass.callService(DIENST_INSTALLIEREN[0], DIENST_INSTALLIEREN[1], {
+          entity_id: st.entity_id,
+          version: a.install_ziel,
+          snapshot: a.install_aktion === "update" && !!z.snapshot && !!a.snapshot_bereit,
+          bestaetigt: true,
+        });
+        this._bestaetigen.delete(st.entity_id);
+        this._aktualisieren();
+      } catch (err) {
+        z.sendet = false;
+        z.fehler = (err && err.message) || String(err);
+        fehlerFeld.textContent = z.fehler;
+        fehlerFeld.hidden = false;
+        knopf.disabled = false;
+      }
     }
 
     async _notizenEinsetzen(st, ziel) {

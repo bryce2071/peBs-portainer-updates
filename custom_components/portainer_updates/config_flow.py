@@ -1,7 +1,12 @@
 """Einrichtung (Portainer-Adresse und Zugriffsschlüssel), neue Anmeldung, Neukonfiguration und Optionen.
 
 Optionen als Menü: „Allgemein“ (wie oft fragen), „App anpassen“ (Name, GitHub-Repo, Haupt-Container, eigener
-Hinweis, ausblenden) und „Speichern“. Die App-Liste kommt aus der laufenden Integration.
+Hinweis, ausblenden), „Snapshot vor Updates“ (Zugang zur DSM) und „Speichern“. Die App-Liste kommt aus der laufenden
+Integration.
+
+Zugang zur DSM: Benutzer und Passwort, bei 2-Faktor-Anmeldung einmal der Code – die DSM gibt dafür eine Gerätefreigabe
+zurück, mit der später kein Code mehr nötig ist. Jeder Versuch ist genau eine Anmeldung, ohne automatische
+Wiederholung (nach 5 Fehlversuchen sperrt die DSM die Adresse).
 """
 
 from __future__ import annotations
@@ -27,8 +32,22 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
-from .api import PortainerAnmeldungFehler, PortainerApi, PortainerFehler, adresse_normal
+from .api import (
+    DsmAnmeldungFehler,
+    DsmApi,
+    DsmFehler,
+    PortainerAnmeldungFehler,
+    PortainerApi,
+    PortainerFehler,
+    adresse_normal,
+    dsm_adresse,
+)
 from .const import (
+    CONF_DSM_BENUTZER,
+    CONF_DSM_GERAET,
+    CONF_DSM_PASSWORT,
+    CONF_DSM_SSL,
+    CONF_DSM_URL,
     CONF_SCHLUESSEL,
     CONF_SSL_PRUEFEN,
     CONF_URL,
@@ -39,11 +58,14 @@ from .const import (
     OPT_PORTAINER_MIN,
     STANDARD_GITHUB_STD,
     STANDARD_PORTAINER_MIN,
+    STANDARD_DSM_URL,
     STANDARD_URL,
 )
 from .logik import repo_normal
 
 _PASSWORT = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+_DSM_FEHLER_FELD = {403: ("code", "code_noetig"), 404: ("code", "code_falsch"), 400: ("base", "dsm_zugang")}
+_DSM_FEHLER_SCHLUESSEL = {407: "dsm_gesperrt", 406: "dsm_2fa_einrichten", 105: "dsm_kein_admin"}
 
 
 async def _pruefen(hass: HomeAssistant, url: str, schluessel: str, ssl: bool) -> str | None:
@@ -156,7 +178,7 @@ class PortainerUpdatesOptionsFlow(OptionsFlow):
         return daten.get("apps") or {}
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["allgemein", "app_waehlen", "speichern"])
+        return self.async_show_menu(step_id="init", menu_options=["allgemein", "app_waehlen", "dsm", "speichern"])
 
     async def async_step_speichern(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return self.async_create_entry(data=self._opt)
@@ -261,5 +283,86 @@ class PortainerUpdatesOptionsFlow(OptionsFlow):
                     "ghcr": "aus der Image-Adresse",
                     "option": "von dir eingetragen",
                 }.get(str(app.get("repo_quelle")), "–"),
+            },
+        )
+
+    async def async_step_dsm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Zugang zur DSM für den Snapshot vor einem Update – wird nach erfolgreicher Anmeldung sofort gespeichert."""
+        daten = dict(self.config_entry.data)
+        errors: dict[str, str] = {}
+        details = ""
+        if user_input is not None:
+            if user_input.get("entfernen"):
+                neu = {k: v for k, v in daten.items() if not k.startswith("dsm_")}
+                self.hass.config_entries.async_update_entry(self.config_entry, data=neu)
+                return self.async_create_entry(data=self._opt)
+            url = dsm_adresse(user_input[CONF_DSM_URL])
+            benutzer = str(user_input[CONF_DSM_BENUTZER]).strip()
+            gleich = url == daten.get(CONF_DSM_URL) and benutzer == daten.get(CONF_DSM_BENUTZER)
+            passwort = str(user_input.get(CONF_DSM_PASSWORT) or "") or (daten.get(CONF_DSM_PASSWORT) if gleich else "")
+            code = str(user_input.get("code") or "").strip() or None
+            ssl = bool(user_input.get(CONF_DSM_SSL, False))
+            if not passwort:
+                errors[CONF_DSM_PASSWORT] = "passwort_fehlt"
+            else:
+                api = DsmApi(
+                    async_get_clientsession(self.hass, verify_ssl=ssl),
+                    url,
+                    benutzer,
+                    passwort,
+                    None if code or not gleich else daten.get(CONF_DSM_GERAET),
+                )
+                try:
+                    geraet = await api.anmelden(code)
+                    try:
+                        await api.snapshot_verfuegbar()
+                    finally:
+                        await api.abmelden()
+                except DsmAnmeldungFehler as err:
+                    feld, schluessel = _DSM_FEHLER_FELD.get(
+                        err.code or 0, ("base", _DSM_FEHLER_SCHLUESSEL.get(err.code or 0, "dsm_anmeldung"))
+                    )
+                    errors[feld] = schluessel
+                    details = str(err)
+                except DsmFehler as err:
+                    errors["base"] = "dsm_fehler"
+                    details = str(err)
+                else:
+                    neu = {
+                        **daten,
+                        CONF_DSM_URL: url,
+                        CONF_DSM_BENUTZER: benutzer,
+                        CONF_DSM_PASSWORT: passwort,
+                        CONF_DSM_GERAET: geraet,
+                        CONF_DSM_SSL: ssl,
+                    }
+                    self.hass.config_entries.async_update_entry(self.config_entry, data=neu)
+                    return self.async_create_entry(data=self._opt)
+        werte = {**daten, **{k: v for k, v in (user_input or {}).items() if k not in (CONF_DSM_PASSWORT, "code")}}
+        felder: dict[Any, Any] = {
+            vol.Required(CONF_DSM_URL, default=werte.get(CONF_DSM_URL) or STANDARD_DSM_URL): TextSelector(
+                TextSelectorConfig(type=TextSelectorType.URL)
+            ),
+            vol.Required(CONF_DSM_BENUTZER, default=werte.get(CONF_DSM_BENUTZER) or ""): TextSelector(
+                TextSelectorConfig(autocomplete="username")
+            ),
+            vol.Optional(CONF_DSM_PASSWORT): _PASSWORT,
+            vol.Optional("code"): TextSelector(TextSelectorConfig(autocomplete="one-time-code")),
+            vol.Required(CONF_DSM_SSL, default=bool(werte.get(CONF_DSM_SSL, False))): BooleanSelector(),
+        }
+        if daten.get(CONF_DSM_URL):
+            felder[vol.Optional("entfernen", default=False)] = BooleanSelector()
+        return self.async_show_form(
+            step_id="dsm",
+            data_schema=vol.Schema(felder),
+            errors=errors,
+            description_placeholders={
+                "stand": (
+                    f"Eingerichtet für {daten.get(CONF_DSM_BENUTZER)} an {daten.get(CONF_DSM_URL)}"
+                    + (" (mit Gerätefreigabe)." if daten.get(CONF_DSM_GERAET) else ".")
+                    if daten.get(CONF_DSM_URL)
+                    else "Noch nicht eingerichtet."
+                ),
+                "details": details or "–",
             },
         )

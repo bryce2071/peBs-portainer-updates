@@ -5,9 +5,17 @@ gibt – als Update-Entität (Einstellungen → Updates, mit Release-Notes und �
 **Karte**: je App ein Aufklapp-Bereich untereinander, aufgeklappt nur, wenn eine neuere Version da ist. Die
 Update-Anleitung mit der konkreten neuen Image-Zeile steht immer drin. Neue Stacks in Portainer erscheinen von selbst.
 
+Das **Update selbst** startest du direkt aus der Karte (oder unter Einstellungen → Updates): neues Image laden,
+Stack stoppen, **Snapshot** vom docker-Ordner (Synology Snapshot Replication), neue Version eintragen, starten und
+warten, bis alles läuft – mit Fortschrittsbalken, der laufende Schritt blinkt. Vorher prüft die Integration die
+Release-Notes **aller Zwischenversionen** auf Anforderungen an Datenbank, Redis & Co. und zeigt neuere
+Hauptversionen der Begleiter-Container.
+
 *English: Shows for every app in Portainer which version is running and whether GitHub has a newer stable
 release – as update entities (with release notes and skip) and in a card with one collapsible section per app,
-expanded only when an update is available. New Portainer stacks appear automatically. German user interface.*
+expanded only when an update is available. Updates can be installed from Home Assistant (pull, stop, Synology
+snapshot, change the image line, redeploy, wait) with a progress display; release notes of all intermediate versions
+are scanned for database/companion requirements. New Portainer stacks appear automatically. German user interface.*
 
 ## Voraussetzungen
 
@@ -45,7 +53,39 @@ expanded only when an update is available. New Portainer stacks appear automatic
 | Installierte Version | Aus dem Image-Tag (`3.5.1`, `v3.31.0`). Bei `latest` oder nur Hauptversion (`:3`) aus dem Image-Label `org.opencontainers.image.version`. |
 | GitHub-Repo | Aus dem Image-Label `org.opencontainers.image.source`, sonst aus einer eingebauten Liste (Dawarich, FreshRSS, Portainer …) oder der Adresse bei `ghcr.io`. In den Optionen änderbar. |
 | Neueste Version | Je App alle 6 Stunden von GitHub (`/releases/latest`, ohne Vorabversionen; ohne Releases das höchste Versions-Tag). Ohne Anmeldung, mit ETag – eine unveränderte Antwort zählt nicht gegen das Limit von 60 Abfragen je Stunde. |
+| Zwischenversionen | Gibt es ein Update, holt sie die letzten 50 Releases und zeigt die Release-Notes aller Versionen seit der installierten. |
+| Abhängigkeiten | Nennt eine Zeile in diesen Notes einen Begleiter (PostgreSQL, Redis, MariaDB, Gotenberg, Tika …) zusammen mit einer Anforderung („requires“, „minimum“, „upgrade“ …), muss das Update in der Karte bestätigt werden. „Breaking changes“ stehen als Hinweis dabei, ebenso eine neue Hauptversion der App. |
+| Begleiter | Für Begleiter mit Hauptversion im Tag (`postgres:16`, `redis:7`) fragt sie einmal am Tag Docker Hub nach der neuesten Hauptversion und zeigt sie an – umgestellt wird nichts. |
+| Gestoppte Stacks | Portainer entfernt beim Stoppen die Container; die App bleibt trotzdem sichtbar, solange der Stack existiert. |
 | Aufräumen | Verschwindet ein Stack aus Portainer oder blendest du eine App aus, entfernt die Integration ihr Gerät – aber nur, wenn alle Portainer-Umgebungen geantwortet haben. |
+
+## Update aus Home Assistant
+
+Geht für Apps aus einem **in Portainer angelegten Compose-Stack** (nicht aus Git, nicht Portainer selbst):
+
+1. **Vorab prüfen** – Stack lesen, die Image-Zeile muss genau so in der Stack-Datei stehen, Anmeldung an der DSM.
+2. **Neues Image laden** – die App läuft dabei noch. Schlägt das fehl, bleibt alles, wie es ist.
+3. **Stack stoppen** – damit die Datenbank im Snapshot in sich stimmig ist.
+4. **Snapshot** der freigegebenen Ordner mit den Daten der App (meist `docker`), wahlweise.
+5. **Neue Version eintragen und starten** – wie „Update the stack“: nur die Image-Zeile(n) der App ändern sich
+   (auch Dienste mit demselben Image, z. B. Sidekiq). Begleiter bleiben unangetastet.
+6. **Warten, bis alles läuft** – alle Container laufen (und sind gesund), die App hat das neue Image.
+
+Geht vor Schritt 5 etwas schief, startet die App wieder mit der alten Version. Danach steht in der Karte der
+Rückweg (alte Image-Zeile, Name des Snapshots). Es läuft immer nur ein Update gleichzeitig; das Ergebnis bleibt
+12 Stunden in der Karte (wegklickbar).
+
+Läuft eine App mit `:latest`, trägt **„Feste Version eintragen“** genau die laufende Version fest ein – ohne
+Stoppen und Snapshot, weil sich die Version nicht ändert. Danach lassen sich Updates gezielt einspielen.
+
+Aus **Einstellungen → Updates** geht es auch („Sicherung erstellen“ = Snapshot). Eine neue Hauptversion oder
+Anforderungen an Begleiter müssen aber in der Karte bestätigt werden.
+
+**Snapshot einrichten:** Optionen → **Snapshot vor Updates**: Adresse der DSM (z. B. `https://192.168.178.2:5001`),
+Benutzer mit Administratorrechten, Passwort und – bei 2-Faktor-Anmeldung – einmal der aktuelle Code. Die DSM gibt
+dafür eine Gerätefreigabe zurück, danach ist kein Code mehr nötig. Jeder Versuch ist genau eine Anmeldung ohne
+Wiederholung, denn nach 5 Fehlversuchen sperrt die DSM die Adresse (automatische Blockierung). Das Paket
+**Snapshot Replication** muss installiert sein.
 
 ## Entitäten
 
@@ -54,10 +94,17 @@ z. B. `update.paperless_ngx_app_update`:
 
 - Zustand `on` = neuere Version da, `off` = aktuell oder übersprungen, `unknown` = Version oder Repo unbekannt.
 - `installed_version`, `latest_version`, `release_url`, Release-Notes im Update-Dialog.
+- Installieren mit Fortschritt (`in_progress`, `update_percentage`), Sicherung = Snapshot.
 - Attribute für die Karte: `image`, `neues_image`, `stack`, `container`, `repo`, `veroeffentlicht`, `weitere`
-  (Begleiter), `hinweise`, `anleitung`, `tipp`, `eigener_hinweis`, `portainer_url`, `geprueft`.
+  (Begleiter samt Hauptversionen), `hinweise`, `anleitung`, `tipp`, `eigener_hinweis`, `portainer_url`, `geprueft`,
+  `installierbar`, `install_aktion` (`update` oder `festschreiben`), `install_ziel`, `install_image`,
+  `install_grund`, `abhaengigkeiten`, `hauptversionssprung`, `zwischenversionen`, `lauf` (Fortschritt bzw. Ergebnis).
 
-Dienst **`portainer_updates.pruefen`**: fragt Portainer und GitHub sofort (in der Karte der Knopf oben rechts).
+Dienste:
+
+- **`portainer_updates.pruefen`** – fragt Portainer und GitHub sofort (in der Karte der Knopf oben rechts).
+- **`portainer_updates.installieren`** – `entity_id`, optional `version` (zur Kontrolle), `snapshot` (Standard
+  `true`), `bestaetigt` (nötig bei neuer Hauptversion oder Anforderungen an Begleiter). Startet im Hintergrund.
 
 ## Optionen
 
@@ -66,6 +113,7 @@ Dienst **`portainer_updates.pruefen`**: fragt Portainer und GitHub sofort (in de
 - **Wie oft nachsehen:** Portainer (Standard 15 min) und GitHub je App (Standard 6 h).
 - **App anpassen:** Anzeigename, GitHub-Repo (`Besitzer/Repo` oder Adresse), Haupt-Container, eigener Hinweis
   (steht in der Karte) oder ausblenden.
+- **Snapshot vor Updates:** Zugang zur DSM (siehe oben) – wird gespeichert, sobald die Anmeldung klappt.
 
 Lehnt Portainer den Zugriffsschlüssel ab, meldet Home Assistant das unter Einstellungen; dort trägst du einen neuen
 ein. Adresse und Schlüssel lassen sich über **⋮ → Neu konfigurieren** ändern.
@@ -73,7 +121,9 @@ ein. Adresse und Schlüssel lassen sich über **⋮ → Neu konfigurieren** änd
 ## Datenschutz
 
 Der Zugriffsschlüssel geht nur als Kopfzeile `X-API-Key` an Portainer – nie in Attribute, Meldungen oder ins Log.
-An GitHub gehen nur die Namen der öffentlichen Repos.
+Passwort und Gerätefreigabe der DSM liegen wie der Zugriffsschlüssel im Konfigurationseintrag von Home Assistant
+und gehen nur an die DSM. An GitHub gehen nur die Namen der öffentlichen Repos, an Docker Hub nur die Namen der
+Begleiter-Images.
 
 ## Lizenz
 

@@ -4,27 +4,41 @@
 - GitHub je App höchstens alle ``github_stunden`` (Standard 6), mit ETag. Beim Abfragelimit pausiert die Abfrage
   bis zum Zeitpunkt, den GitHub nennt; bis dahin gelten die zuletzt geholten Versionen.
 - „Jetzt prüfen“ (Dienst ``portainer_updates.pruefen``) fragt Portainer und GitHub sofort.
+- Gibt es ein Update: Release-Notes aller Zwischenversionen (für Notizen und Abhängigkeitsprüfung), dazu je Begleiter
+  die neueste Hauptversion auf Docker Hub (alle 24 Stunden).
+- Installieren (Dienst ``portainer_updates.installieren`` bzw. Update-Dialog): siehe installation.py; immer nur ein
+  Update gleichzeitig, der Fortschritt steht in ``laeufe`` und damit in den Attributen der Update-Entität.
 """
 
 from __future__ import annotations
 
-import logging
+import asyncio
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+import logging
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from . import logik
-from .api import GitHubApi, PortainerAnmeldungFehler, PortainerApi, PortainerFehler
+from .installation import Installation
+from .api import DockerHubApi, DsmApi, GitHubApi, PortainerAnmeldungFehler, PortainerApi, PortainerFehler
 from .const import (
+    CONF_DSM_BENUTZER,
+    CONF_DSM_GERAET,
+    CONF_DSM_PASSWORT,
+    CONF_DSM_SSL,
+    CONF_DSM_URL,
     CONF_SCHLUESSEL,
     CONF_SSL_PRUEFEN,
     CONF_URL,
+    HUB_ABSTAND_H,
+    LAUF_ANZEIGEN_H,
     NAME,
     OPT_APPS,
     OPT_GITHUB_STD,
@@ -57,10 +71,35 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
             entry.data[CONF_SCHLUESSEL],
         )
         self.github = GitHubApi(async_get_clientsession(hass))
+        self.hub = DockerHubApi(async_get_clientsession(hass))
         self._github_abstand = timedelta(hours=max(1, int(entry.options.get(OPT_GITHUB_STD, STANDARD_GITHUB_STD))))
         self._releases: dict[str, dict[str, Any]] = {}  # je Repo: release, etag, geholt, fehler
         self._github_pause_bis: datetime | None = None
         self._erzwingen = False
+        self._release_listen: dict[str, dict[str, Any]] = {}  # je Repo: daten, etag, geholt
+        self._hub: dict[str, dict[str, Any]] = {}  # je Image-Repository: wert, geholt
+        self.laeufe: dict[str, dict[str, Any]] = {}  # je App: Fortschritt bzw. Ergebnis des letzten Updates
+        self._installation: asyncio.Task[Any] | None = None
+        self.start_optionen = deepcopy(dict(entry.options))
+
+    # ---------- DSM ----------
+
+    @property
+    def dsm_bereit(self) -> bool:
+        daten = self.config_entry.data
+        return bool(daten.get(CONF_DSM_URL) and daten.get(CONF_DSM_BENUTZER) and daten.get(CONF_DSM_PASSWORT))
+
+    def _dsm(self) -> DsmApi | None:
+        if not self.dsm_bereit:
+            return None
+        daten = self.config_entry.data
+        return DsmApi(
+            async_get_clientsession(self.hass, verify_ssl=bool(daten.get(CONF_DSM_SSL, False))),
+            daten[CONF_DSM_URL],
+            daten[CONF_DSM_BENUTZER],
+            daten[CONF_DSM_PASSWORT],
+            daten.get(CONF_DSM_GERAET),
+        )
 
     @property
     def app_optionen(self) -> dict[str, dict[str, Any]]:
@@ -79,13 +118,14 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         except PortainerFehler as err:
             raise UpdateFailed(f"Portainer nicht erreichbar: {err}") from err
 
+        vollstaendig = True
         try:
             stack_ids = logik.stack_ids_bilden(await self.portainer.stacks())
         except PortainerFehler:
             stack_ids = {}
+            vollstaendig = False
 
         container: list[dict[str, Any]] = []
-        vollstaendig = True
         for umgebung in umgebungen:
             try:
                 liste = await self.portainer.container(umgebung.get("Id"))
@@ -96,11 +136,15 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
                 vollstaendig = False
                 continue
             info = {"id": umgebung.get("Id"), "name": umgebung.get("Name")}
+            for c in liste:
+                if str(c.get("Image") or "").startswith("sha256:") and c.get("Id"):
+                    c["Image"] = await self.portainer.image_name(umgebung.get("Id"), c["Id"]) or c["Image"]
             container.extend({"umgebung": info, "daten": c} for c in liste)
         if not container and not vollstaendig:
             raise UpdateFailed("Portainer hat keine Container geliefert")
 
         apps = logik.apps_bilden(container, self.app_optionen)
+        logik.gestoppte_behalten(apps, (self.data or {}).get("apps") or {}, stack_ids, self._laufende_apps())
         logik.portainer_version_einsetzen(apps, await self.portainer.version())
         repos = {a["repo"] for a in apps.values() if a.get("repo") and not a.get("ausgeblendet")}
         try:
@@ -116,7 +160,153 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
                 github_fehler=eintrag.get("fehler") if eintrag else None,
             )
             app["portainer_url"] = logik.portainer_link(self.portainer.url, app, stack_ids)
+            stack = (app.get("umgebung_id"), str(app.get("stack")))
+            app["stack_id"] = stack_ids.get(stack) if app.get("stack") else None
+
+        aktiv = [a for a in apps.values() if not a.get("ausgeblendet")]
+        await self._zwischen_holen([a for a in aktiv if a.get("update")])
+        await self._hub_holen(aktiv)
+        hauptversionen = {k: v.get("wert") for k, v in self._hub.items()}
+        for app in apps.values():
+            zwischen: list[dict[str, Any]] = []
+            app["zwischen_unvollstaendig"] = False
+            if app.get("update") and app.get("repo") in self._release_listen:
+                daten = self._release_listen[app["repo"]].get("daten")
+                zwischen = logik.zwischen_releases(daten, app.get("installiert"), app.get("neueste"))
+                app["zwischen_unvollstaendig"] = logik.release_liste_unvollstaendig(daten, app.get("installiert"))
+            if zwischen:
+                app["notizen"] = logik.notizen_zusammenfassen(zwischen)
+            app["zwischenversionen"] = [r["version"] for r in zwischen]
+            release = self._releases.get(app.get("repo") or "", {}).get("release")
+            pruefen = zwischen or ([release] if app.get("update") and release else [])
+            app["abhaengigkeiten"] = logik.abhaengigkeiten_pruefen(pruefen) if app.get("update") else []
+            app["hauptversionssprung"] = bool(
+                app.get("update") and logik.ist_hauptversionssprung(app.get("installiert"), app.get("neueste"))
+            )
+            logik.begleiter_bewerten(app.get("weitere") or [], hauptversionen, app.get("image"))
+            logik.install_planen(app, self.dsm_bereit)
+        self._laeufe_aufraeumen()
         return {"apps": apps, "geprueft": dt_util.utcnow().isoformat(), "vollstaendig": vollstaendig}
+
+    async def _zwischen_holen(self, apps: list[dict[str, Any]]) -> None:
+        """Release-Listen der Apps mit Update (für Notizen und Abhängigkeiten aller Zwischenversionen)."""
+        jetzt = dt_util.utcnow()
+        if self._github_pause_bis and jetzt < self._github_pause_bis:
+            return
+        for repo in sorted({a["repo"] for a in apps if a.get("repo")}):
+            alt = self._release_listen.get(repo)
+            if alt and not self._erzwingen and jetzt - alt["geholt"] < self._github_abstand:
+                continue
+            antwort = await self.github.releases(repo, alt.get("etag") if alt else None)
+            if antwort.status == 304 and alt:
+                alt["geholt"] = jetzt
+            elif antwort.status == 200:
+                self._release_listen[repo] = {"daten": antwort.daten, "etag": antwort.etag, "geholt": jetzt}
+            elif antwort.limit_erreicht:
+                return
+            else:
+                # keine Releases (404) oder vorübergehender Fehler: alten Stand behalten, erst nach dem Abstand wieder
+                alt = alt or {}
+                self._release_listen[repo] = {"daten": alt.get("daten"), "etag": alt.get("etag"), "geholt": jetzt}
+
+    async def _hub_holen(self, apps: list[dict[str, Any]]) -> None:
+        """Neueste Hauptversion der Begleiter-Images mit Hauptversions-Tag (postgres:16, redis:8 …) auf Docker Hub."""
+        jetzt = dt_util.utcnow()
+        abstand = timedelta(hours=HUB_ABSTAND_H)
+        repos: set[str] = set()
+        for app in apps:
+            for c in app.get("weitere") or []:
+                bild = logik.image_zerlegen(c.get("image"))
+                if bild.get("registry") == "docker.io" and logik.hauptversion_aus_tag(bild.get("tag")) is not None:
+                    repos.add(str(bild["repository"]))
+        for repo in sorted(repos):
+            alt = self._hub.get(repo)
+            if alt and jetzt - alt["geholt"] < abstand:
+                continue
+            wert = await self.hub.hauptversion(repo)
+            self._hub[repo] = {"wert": wert if wert is not None else (alt or {}).get("wert"), "geholt": jetzt}
+
+    def _laeufe_aufraeumen(self) -> None:
+        grenze = dt_util.utcnow() - timedelta(hours=LAUF_ANZEIGEN_H)
+        for app_id, lauf in list(self.laeufe.items()):
+            ende = dt_util.parse_datetime(lauf["ende"]) if lauf.get("ende") else None
+            if ende is not None and ende < grenze:
+                del self.laeufe[app_id]
+
+    # ---------- Installieren ----------
+
+    @property
+    def installation_laeuft(self) -> bool:
+        return self._installation is not None and not self._installation.done()
+
+    def _laufende_apps(self) -> set[str]:
+        return {app_id for app_id, lauf in self.laeufe.items() if lauf.get("status") == "laeuft"}
+
+    def lauf(self, app_id: str) -> dict[str, Any] | None:
+        """Kopie – das Original ändert sich während des Updates, der Zustand in HA muss den alten Stand behalten."""
+        lauf = self.laeufe.get(app_id)
+        return deepcopy(lauf) if lauf is not None else None
+
+    async def async_installieren(
+        self,
+        app_id: str,
+        version: str | None = None,
+        snapshot: bool = True,
+        bestaetigt: bool = False,
+        warten: bool = True,
+    ) -> None:
+        """Update (oder feste Version) für eine App starten – mit den Sicherungen aus der Karte."""
+        if self.installation_laeuft:
+            raise HomeAssistantError("Es läuft schon ein Update – bitte warten, bis es fertig ist.")
+        app = ((self.data or {}).get("apps") or {}).get(app_id)
+        if not app:
+            raise HomeAssistantError("Diese App gibt es in Portainer nicht (mehr).")
+        if not app.get("installierbar"):
+            raise HomeAssistantError(app.get("install_grund") or "Für diese App gibt es nichts zu installieren.")
+        if version and logik.version_normal(version) != app.get("install_ziel"):
+            raise HomeAssistantError(
+                f"Version {version} passt nicht zur Anzeige ({app.get('install_ziel')}) – bitte die Karte neu laden."
+            )
+        if app.get("hauptversionssprung") and not bestaetigt:
+            raise HomeAssistantError("Das ist eine neue Hauptversion – bitte in der Karte prüfen und bestätigen.")
+        if any(f.get("sperrt") for f in app.get("abhaengigkeiten") or []) and not bestaetigt:
+            raise HomeAssistantError(
+                "Die Release-Notes nennen Anforderungen an Datenbank oder Begleiter – bitte in der Karte prüfen "
+                "und bestätigen."
+            )
+        braucht_snapshot = snapshot and app.get("install_aktion") == "update"
+        if braucht_snapshot and not self.dsm_bereit:
+            raise HomeAssistantError(
+                "Für den Snapshot fehlt der Zugang zur DSM (Optionen der Integration) – oder ohne Snapshot starten."
+            )
+        installation = Installation(
+            app=dict(app),
+            portainer=self.portainer,
+            dsm=self._dsm() if braucht_snapshot else None,
+            snapshot=braucht_snapshot,
+            melden=self.async_update_listeners,
+            jetzt=dt_util.utcnow,
+        )
+        self.laeufe[app_id] = installation.lauf
+        self.async_update_listeners()
+        self._installation = self.hass.async_create_background_task(
+            self._installation_ausfuehren(installation), f"portainer_updates installieren {app_id}"
+        )
+        if warten:
+            await self._installation
+
+    async def _installation_ausfuehren(self, installation: Installation) -> None:
+        lauf = await installation.ausfuehren()
+        if lauf.get("status") == "fehler":
+            _LOGGER.warning("Update von %s abgebrochen: %s", lauf.get("name"), lauf.get("meldung"))
+        else:
+            _LOGGER.info("Update von %s: %s", lauf.get("name"), lauf.get("meldung"))
+        geraet = installation.dsm.geraet if installation.dsm else None
+        if geraet and geraet != self.config_entry.data.get(CONF_DSM_GERAET):
+            self.hass.config_entries.async_update_entry(
+                self.config_entry, data={**self.config_entry.data, CONF_DSM_GERAET: geraet}
+            )
+        await self.async_refresh()
 
     async def _github_holen(self, repos: set[str]) -> None:
         jetzt = dt_util.utcnow()

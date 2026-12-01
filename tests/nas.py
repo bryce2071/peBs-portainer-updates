@@ -1,4 +1,4 @@
-"""Nachbau von Portainer und GitHub für die Tests: Container wie auf der NAS, Releases wie auf GitHub."""
+"""Nachbau von Portainer, GitHub und Docker Hub für die Tests: Container wie auf der NAS, Releases wie auf GitHub."""
 
 from __future__ import annotations
 
@@ -57,13 +57,24 @@ class Nas:
             "portainer/portainer": {"tag_name": "2.45.4", "body": "Portainer"},
         }
         self.limit = False
+        # Liste der letzten Releases (für Zwischenversionen); fehlt ein Repo, antwortet GitHub mit 404
+        self.release_listen: dict[str, list[dict[str, Any]]] = {}
+        # Tags auf Docker Hub je Image-Repository
+        self.hub_tags: dict[str, list[str]] = {}
+        self.stacks = [
+            {"Id": 7, "Name": "paperlessngx", "EndpointId": 2},
+            {"Id": 5, "Name": "dawarich", "EndpointId": 2},
+        ]
         a = self.sitzung.antworten
         a["/api/endpoints"] = lambda kopf: self._portainer(kopf, [{"Id": 2, "Name": "local", "Type": 1}])
-        a["/api/stacks"] = lambda kopf: self._portainer(kopf, [{"Id": 7, "Name": "paperlessngx", "EndpointId": 2}])
+        a["/api/stacks"] = lambda kopf: self._portainer(kopf, self.stacks)
         a["/api/endpoints/2/docker/containers/json"] = lambda kopf: self._portainer(kopf, self.container)
         a["/api/system/status"] = lambda kopf: Antwort(200, {"Version": "2.33.3", "InstanceID": "x"})
         for repo in ("paperless-ngx/paperless-ngx", "mealie-recipes/mealie", "Freika/dawarich", "portainer/portainer"):
             a[f"/repos/{repo}/releases/latest"] = self._github(repo)
+            a[f"/repos/{repo}/releases?per_page=50"] = self._github_liste(repo)
+        for repo in ("library/postgres", "postgis/postgis"):
+            a[f"/v2/repositories/{repo}/tags"] = self._hub(repo)
 
     def _portainer(self, kopf: dict[str, str], daten: Any) -> Antwort:
         if kopf.get("X-API-Key") != SCHLUESSEL:
@@ -91,5 +102,29 @@ class Nas:
 
         return antwort
 
-    def github_anfragen(self) -> list[dict[str, Any]]:
-        return [a for a in self.sitzung.anfragen if "api.github.com" in a["url"]]
+    def _github_liste(self, repo: str):
+        def antwort(kopf: dict[str, str]) -> Antwort:
+            liste = self.release_listen.get(repo)
+            if liste is None:
+                return Antwort(404, {"message": "Not Found"})
+            etag = '"liste-' + str(len(liste)) + '"'
+            if kopf.get("If-None-Match") == etag:
+                return Antwort(304, None, {"ETag": etag})
+            return Antwort(200, liste, {"ETag": etag})
+
+        return antwort
+
+    def _hub(self, repo: str):
+        def antwort(kopf: dict[str, str]) -> Antwort:
+            tags = self.hub_tags.get(repo)
+            if tags is None:
+                return Antwort(404, {"message": "Not Found"})
+            return Antwort(200, {"results": [{"name": n} for n in tags]})
+
+        return antwort
+
+    def github_anfragen(self, teil: str = "") -> list[dict[str, Any]]:
+        return [a for a in self.sitzung.anfragen if "api.github.com" in a["url"] and teil in a["url"]]
+
+    def hub_anfragen(self) -> list[dict[str, Any]]:
+        return [a for a in self.sitzung.anfragen if "hub.docker.com" in a["url"]]

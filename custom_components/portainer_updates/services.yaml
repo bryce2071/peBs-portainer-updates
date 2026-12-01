@@ -1,1 +1,21 @@
 pruefen:
+installieren:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          integration: portainer_updates
+          domain: update
+    version:
+      example: "0.37.0"
+      selector:
+        text:
+    snapshot:
+      default: true
+      selector:
+        boolean:
+    bestaetigt:
+      default: false
+      selector:
+        boolean:

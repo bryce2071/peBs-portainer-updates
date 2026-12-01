@@ -7,12 +7,13 @@
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
+import json
 from typing import Any
 
 import aiohttp
 
+from . import logik
 from .const import GITHUB_API, USER_AGENT, ZEITLIMIT_S
 
 UMGEBUNGS_TYPEN = (1, 2, 4)  # Docker lokal, Docker über Agent, Edge-Agent (Kubernetes wird nicht unterstützt)
@@ -27,7 +28,7 @@ class PortainerAnmeldungFehler(PortainerFehler):
 
 
 def fehlertext(err: BaseException) -> str:
-    if isinstance(err, (TimeoutError, asyncio.TimeoutError)):
+    if isinstance(err, TimeoutError):
         return "keine Antwort (Zeitüberschreitung)"
     if isinstance(err, aiohttp.ClientConnectionError):
         return "keine Verbindung"
@@ -98,6 +99,306 @@ class PortainerApi:
             raise PortainerFehler("unerwartete Antwort auf /docker/containers/json")
         return [c for c in daten if isinstance(c, dict)]
 
+    async def image_name(self, umgebung_id: Any, container_id: str) -> str | None:
+        """Image, mit dem ein Container angelegt wurde – falls die Liste nur „sha256:…“ zeigt."""
+        try:
+            daten = await self._holen(f"/api/endpoints/{umgebung_id}/docker/containers/{container_id}/json")
+        except PortainerFehler:
+            return None
+        image = ((daten or {}).get("Config") or {}).get("Image") if isinstance(daten, dict) else None
+        return str(image) if image and not str(image).startswith("sha256:") else None
+
+    # ---------- Schreiben (Installieren) ----------
+
+    async def _senden(
+        self,
+        methode: str,
+        pfad: str,
+        params: dict[str, str] | None = None,
+        daten: Any = None,
+        zeitlimit: float = ZEITLIMIT_S,
+        text: bool = False,
+    ) -> Any:
+        try:
+            async with self._sitzung.request(
+                methode,
+                self.url + pfad,
+                params=params,
+                json=daten,
+                headers={"X-API-Key": self._schluessel, "Accept": "application/json"},
+                timeout=aiohttp.ClientTimeout(total=zeitlimit),
+            ) as antwort:
+                if antwort.status == 401:
+                    raise PortainerAnmeldungFehler("Zugriffsschlüssel abgelehnt (HTTP 401)")
+                inhalt = await antwort.text()
+                if antwort.status >= 400:
+                    raise PortainerFehler(f"HTTP {antwort.status}: {_portainer_meldung(inhalt)}")
+                if text:
+                    return inhalt
+                try:
+                    return json.loads(inhalt) if inhalt.strip() else None
+                except ValueError as err:
+                    raise PortainerFehler("Antwort ist kein JSON") from err
+        except PortainerFehler:
+            raise
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise PortainerFehler(fehlertext(err)) from err
+
+    async def stack(self, stack_id: Any) -> dict[str, Any]:
+        daten = await self._senden("GET", f"/api/stacks/{stack_id}")
+        if not isinstance(daten, dict):
+            raise PortainerFehler("unerwartete Antwort auf /api/stacks")
+        return daten
+
+    async def stack_datei(self, stack_id: Any) -> str:
+        daten = await self._senden("GET", f"/api/stacks/{stack_id}/file")
+        if not isinstance(daten, dict) or not isinstance(daten.get("StackFileContent"), str):
+            raise PortainerFehler("Stack-Datei nicht lesbar")
+        return daten["StackFileContent"]
+
+    async def stack_stoppen(self, stack_id: Any, umgebung_id: Any) -> None:
+        await self._senden("POST", f"/api/stacks/{stack_id}/stop", {"endpointId": str(umgebung_id)}, zeitlimit=300)
+
+    async def stack_starten(self, stack_id: Any, umgebung_id: Any) -> None:
+        await self._senden("POST", f"/api/stacks/{stack_id}/start", {"endpointId": str(umgebung_id)}, zeitlimit=600)
+
+    async def stack_aktualisieren(
+        self, stack_id: Any, umgebung_id: Any, datei: str, env: list[Any], neu_laden: bool = False
+    ) -> None:
+        """Wie „Update the stack“ in Portainer: neue Stack-Datei speichern und bereitstellen."""
+        await self._senden(
+            "PUT",
+            f"/api/stacks/{stack_id}",
+            {"endpointId": str(umgebung_id)},
+            {"stackFileContent": datei, "env": env, "prune": False, "pullImage": neu_laden},
+            zeitlimit=1800,
+        )
+
+    async def image_laden(self, umgebung_id: Any, image: str) -> None:
+        """Image holen (docker pull). Docker meldet Fehler mitten im Datenstrom, deshalb wird jede Zeile geprüft."""
+        bild = logik.image_zerlegen(image)
+        if not bild.get("basis"):
+            raise PortainerFehler(f"Image {image} unbekannt")
+        params = {"fromImage": str(bild["basis"]), "tag": str(bild.get("tag") or "latest")}
+        if bild.get("digest") and not bild.get("tag"):
+            params = {"fromImage": f"{bild['basis']}@{bild['digest']}"}
+        inhalt = await self._senden(
+            "POST", f"/api/endpoints/{umgebung_id}/docker/images/create", params, zeitlimit=1800, text=True
+        )
+        for zeile in str(inhalt or "").splitlines():
+            try:
+                eintrag = json.loads(zeile)
+            except ValueError:
+                continue
+            if isinstance(eintrag, dict) and eintrag.get("error"):
+                raise PortainerFehler(str(eintrag.get("error"))[:200])
+
+    async def stack_container(self, umgebung_id: Any, projekt: str) -> list[dict[str, Any]]:
+        filter_ = json.dumps({"label": [f"com.docker.compose.project={projekt}"]})
+        daten = await self._senden(
+            "GET", f"/api/endpoints/{umgebung_id}/docker/containers/json", {"all": "1", "filters": filter_}
+        )
+        return [c for c in daten or [] if isinstance(c, dict)]
+
+
+def _portainer_meldung(inhalt: str) -> str:
+    """Fehlermeldung von Portainer (message/details) kurz und ohne Schlüssel."""
+    try:
+        daten = json.loads(inhalt)
+    except ValueError:
+        return inhalt.strip()[:200] or "keine Details"
+    if isinstance(daten, dict):
+        teile = [str(daten.get(k)) for k in ("message", "details") if daten.get(k)]
+        return " – ".join(teile)[:300] or "keine Details"
+    return str(daten)[:200]
+
+
+# ---------------------------------------------------------------- DSM (Snapshot vor dem Update)
+
+DSM_FEHLER = {
+    400: "Benutzername oder Passwort falsch",
+    401: "Konto deaktiviert",
+    402: "keine Berechtigung",
+    403: "die DSM verlangt den 2-Faktor-Code",
+    404: "2-Faktor-Code falsch",
+    406: "2-Faktor-Anmeldung muss erst eingerichtet werden",
+    407: "diese Adresse ist in der DSM gesperrt (automatische Blockierung)",
+    408: "Passwort abgelaufen",
+    409: "Passwort abgelaufen",
+    410: "Passwort muss geändert werden",
+    105: "keine Berechtigung (Administrator nötig)",
+    106: "Sitzung abgelaufen",
+    119: "Sitzung ungültig",
+}
+
+
+def dsm_adresse(url: str) -> str:
+    """'192.168.178.2:7106/' → 'https://192.168.178.2:7106' (die DSM läuft hier über https)."""
+    wert = str(url or "").strip().rstrip("/")
+    if wert and "://" not in wert:
+        wert = "https://" + wert
+    return wert
+
+
+class DsmFehler(Exception):
+    def __init__(self, text: str, code: int | None = None) -> None:
+        super().__init__(text)
+        self.code = code
+
+
+class DsmAnmeldungFehler(DsmFehler):
+    """Anmeldung abgelehnt – nicht wiederholen (sonst greift die automatische Blockierung der DSM)."""
+
+
+class DsmApi:
+    """Anmeldung mit Gerätefreigabe (2FA-Code nur bei der Einrichtung) und Snapshot eines freigegebenen Ordners."""
+
+    GERAET = "peBs Portainer-Updates (Home Assistant)"
+
+    def __init__(
+        self, sitzung: aiohttp.ClientSession, url: str, benutzer: str, passwort: str, geraet: str | None = None
+    ) -> None:
+        self._sitzung = sitzung
+        self.url = dsm_adresse(url)
+        self._benutzer = benutzer
+        self._passwort = passwort
+        self.geraet = geraet
+        self._sid: str | None = None
+        self._token: str | None = None
+        self._apis: dict[str, dict[str, Any]] = {}
+
+    async def _anfrage(self, pfad: str, daten: dict[str, Any]) -> dict[str, Any]:
+        kopf = {"Accept": "application/json"}
+        if self._token:
+            kopf["X-SYNO-TOKEN"] = self._token
+        try:
+            async with self._sitzung.request(
+                "POST",
+                f"{self.url}/webapi/{pfad}",
+                data=daten,
+                headers=kopf,
+                timeout=aiohttp.ClientTimeout(total=60),
+            ) as antwort:
+                if antwort.status != 200:
+                    raise DsmFehler(f"DSM antwortet mit HTTP {antwort.status}")
+                try:
+                    ergebnis = await antwort.json(content_type=None)
+                except ValueError as err:
+                    raise DsmFehler("Antwort der DSM ist kein JSON") from err
+        except DsmFehler:
+            raise
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise DsmFehler(f"DSM nicht erreichbar ({fehlertext(err)})") from err
+        if not isinstance(ergebnis, dict):
+            raise DsmFehler("unerwartete Antwort der DSM")
+        return ergebnis
+
+    async def _api(self, name: str) -> tuple[str, int]:
+        if name not in self._apis:
+            ergebnis = await self._anfrage(
+                "query.cgi", {"api": "SYNO.API.Info", "version": "1", "method": "query", "query": name}
+            )
+            info = (ergebnis.get("data") or {}).get(name)
+            if not ergebnis.get("success") or not isinstance(info, dict):
+                raise DsmFehler(f"Die DSM kennt {name} nicht – ist Snapshot Replication installiert?")
+            self._apis[name] = info
+        info = self._apis[name]
+        return str(info.get("path") or "entry.cgi"), int(info.get("maxVersion") or 1)
+
+    async def anmelden(self, code: str | None = None) -> str | None:
+        """Anmelden; mit 2FA-Code (Einrichtung) gibt die DSM eine Gerätefreigabe zurück, die danach reicht."""
+        pfad, hoechste = await self._api("SYNO.API.Auth")
+        daten: dict[str, Any] = {
+            "api": "SYNO.API.Auth",
+            "version": str(min(6, hoechste)),
+            "method": "login",
+            "account": self._benutzer,
+            "passwd": self._passwort,
+            "session": "webui",  # wie die DSM-Oberfläche – dann sind auch die SYNO.Core-Schnittstellen erlaubt
+            "format": "sid",
+            "enable_syno_token": "yes",
+            "enable_device_token": "yes",
+            "device_name": self.GERAET,
+        }
+        if code:
+            daten["otp_code"] = str(code).strip()
+        elif self.geraet:
+            daten["device_id"] = self.geraet
+        ergebnis = await self._anfrage(pfad, daten)
+        if not ergebnis.get("success"):
+            nummer = int(((ergebnis.get("error") or {}).get("code")) or 0)
+            raise DsmAnmeldungFehler(DSM_FEHLER.get(nummer, f"Anmeldung abgelehnt (Fehler {nummer})"), nummer)
+        data = ergebnis.get("data") or {}
+        self._sid = data.get("sid")
+        self._token = data.get("synotoken")
+        neu = data.get("did") or data.get("device_id")
+        if neu:
+            self.geraet = str(neu)
+        return self.geraet
+
+    async def abmelden(self) -> None:
+        if not self._sid:
+            return
+        try:
+            pfad, _ = await self._api("SYNO.API.Auth")
+            daten = {"api": "SYNO.API.Auth", "version": "6", "method": "logout", "session": "webui", "_sid": self._sid}
+            await self._anfrage(pfad, daten)
+        except DsmFehler:
+            pass
+        finally:
+            self._sid = None
+            self._token = None
+
+    async def snapshot_verfuegbar(self) -> None:
+        """Vorab: gibt es die Snapshot-Schnittstelle (Paket Snapshot Replication)? Sonst DsmFehler."""
+        await self._api("SYNO.Core.Share.Snapshot")
+
+    async def snapshot_anlegen(self, freigabe: str, beschreibung: str) -> str:
+        """Snapshot eines freigegebenen Ordners → Name des Snapshots (z. B. GMT+01-2026.12.01-20.31.05)."""
+        if not self._sid:
+            raise DsmFehler("nicht angemeldet")
+        pfad, _ = await self._api("SYNO.Core.Share.Snapshot")
+        ergebnis = await self._anfrage(
+            pfad,
+            {
+                "api": "SYNO.Core.Share.Snapshot",
+                "version": "1",
+                "method": "create",
+                "name": freigabe,  # wie in synology-api: Name als Text, snapinfo als JSON
+                "snapinfo": json.dumps({"desc": beschreibung[:120], "lock": False}),
+                "_sid": self._sid,
+            },
+        )
+        if not ergebnis.get("success"):
+            nummer = int(((ergebnis.get("error") or {}).get("code")) or 0)
+            raise DsmFehler(DSM_FEHLER.get(nummer, f"Snapshot abgelehnt (Fehler {nummer})"), nummer)
+        return str(ergebnis.get("data") or "")
+
+
+# ---------------------------------------------------------------- Docker Hub (Hauptversionen der Begleiter)
+
+
+class DockerHubApi:
+    def __init__(self, sitzung: aiohttp.ClientSession) -> None:
+        self._sitzung = sitzung
+
+    async def hauptversion(self, repository: str) -> int | None:
+        """Höchste Hauptversion eines Images auf Docker Hub ('library/postgres' → 18); Fehler → None."""
+        try:
+            async with self._sitzung.get(
+                f"https://hub.docker.com/v2/repositories/{repository}/tags",
+                params={"page_size": "100", "ordering": "last_updated"},
+                headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+                timeout=aiohttp.ClientTimeout(total=ZEITLIMIT_S),
+            ) as antwort:
+                if antwort.status != 200:
+                    return None
+                daten = await antwort.json(content_type=None)
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            return None
+        namen = [t.get("name") for t in (daten or {}).get("results") or [] if isinstance(t, dict)]
+        return logik.hoechste_hauptversion(namen)
+
 
 @dataclass
 class GitHubAntwort:
@@ -159,3 +460,7 @@ class GitHubApi:
     async def tags(self, repo: str) -> GitHubAntwort:
         """Für Projekte ohne Releases: die Tags."""
         return await self._holen(f"/repos/{repo}/tags?per_page=100")
+
+    async def releases(self, repo: str, etag: str | None = None) -> GitHubAntwort:
+        """Die letzten Releases – für die Notizen und Abhängigkeiten aller Zwischenversionen."""
+        return await self._holen(f"/repos/{repo}/releases?per_page=50", etag)

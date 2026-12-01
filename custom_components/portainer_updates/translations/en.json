@@ -52,6 +52,7 @@
         "menu_options": {
           "allgemein": "How often to check",
           "app_waehlen": "Adjust an app",
+          "dsm": "Snapshot before updates (DSM access)",
           "speichern": "Save and close"
         }
       },
@@ -89,10 +90,38 @@
           "hinweis": "Shown in the card for this app, e.g. what to keep in mind when updating.",
           "aus": "No entity and no card entry for this app."
         }
+      },
+      "dsm": {
+        "title": "Snapshot before updates",
+        "description": "Before each update the integration takes a snapshot of the shared folders holding the app's data (usually docker) via Snapshot Replication. This needs a DSM account with administrator rights.\n\nStatus: {stand}\n\nWith two-factor sign-in, enter the current code from your authenticator app once. DSM then trusts Home Assistant as a device and no code is needed afterwards.\n\nCaution: after 5 failed sign-ins within 60 minutes DSM blocks Home Assistant's address (auto block). Each submit is exactly one attempt, never retried.\n\nSaved immediately once the sign-in works.\n\nLast message from DSM: {details}",
+        "data": {
+          "dsm_url": "DSM address",
+          "dsm_benutzer": "User",
+          "dsm_passwort": "Password",
+          "code": "Two-factor code",
+          "dsm_ssl": "Verify certificate",
+          "entfernen": "Remove access"
+        },
+        "data_description": {
+          "dsm_url": "Including https and port, as in the browser.",
+          "dsm_passwort": "Leave empty to keep the stored password.",
+          "code": "Only during setup – or when DSM asks for it again.",
+          "dsm_ssl": "Turn off for a self-signed certificate.",
+          "entfernen": "No more snapshots before updates."
+        }
       }
     },
     "error": {
-      "repo_ungueltig": "Please enter owner/repo or a GitHub address."
+      "repo_ungueltig": "Please enter owner/repo or a GitHub address.",
+      "passwort_fehlt": "Please enter the password.",
+      "code_noetig": "DSM asks for the two-factor code.",
+      "code_falsch": "The two-factor code is wrong or expired – please enter the current one.",
+      "dsm_zugang": "User or password is wrong.",
+      "dsm_gesperrt": "DSM blocked Home Assistant's address (auto block). Unblock it in DSM: Control Panel → Security → Protection → Allow/Block List.",
+      "dsm_2fa_einrichten": "Two-factor sign-in is mandatory for this account but not set up yet – please set it up in DSM first.",
+      "dsm_kein_admin": "The account lacks permissions – snapshots need administrator rights.",
+      "dsm_anmeldung": "DSM rejects the sign-in: {details}",
+      "dsm_fehler": "{details}"
     },
     "abort": {
       "keine_apps": "No apps found yet – can Portainer be reached?"
@@ -108,12 +137,37 @@
   "exceptions": {
     "nicht_eingerichtet": {
       "message": "peBs Portainer-Updates is not set up or not loaded yet."
+    },
+    "keine_app": {
+      "message": "{entity} does not belong to peBs Portainer-Updates."
     }
   },
   "services": {
     "pruefen": {
       "name": "Check now",
       "description": "Queries Portainer and GitHub right away (otherwise every 15 minutes, or every 6 hours per app)."
+    },
+    "installieren": {
+      "name": "Install update",
+      "description": "Starts the update of an app from Portainer: pull the new image, stop the stack, snapshot (optional), set the new version and start. Runs in the background; progress is shown on the update entity and in the card. If the app runs 'latest' without an update, the service pins the running version instead.",
+      "fields": {
+        "entity_id": {
+          "name": "App",
+          "description": "Update entity of the app."
+        },
+        "version": {
+          "name": "Version",
+          "description": "Safety check: must match the new version shown."
+        },
+        "snapshot": {
+          "name": "Snapshot first",
+          "description": "Snapshot of the data folders via DSM (access in the integration options)."
+        },
+        "bestaetigt": {
+          "name": "Confirmed",
+          "description": "Required for a new major version or when the release notes name requirements for database & co."
+        }
+      }
     }
   }
 }

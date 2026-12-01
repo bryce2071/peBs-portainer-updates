@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
 import pytest
 from aiohttp_attrappe import Antwort, ClientConnectionError, Sitzung
 from portainer_updates import api
@@ -96,3 +99,168 @@ async def test_portainer_version() -> None:
     assert await portainer(sitzung).version() == "2.34.0"
     leer = Sitzung()
     assert await portainer(leer).version() is None
+
+
+# ---------------------------------------------------------------- Schreiben (Installieren)
+
+
+async def test_stack_lesen_und_aktualisieren() -> None:
+    sitzung = Sitzung()
+    sitzung.antworten["GET /api/stacks/5"] = Antwort(200, {"Id": 5, "Type": 2, "Status": 1, "Env": []})
+    sitzung.antworten["GET /api/stacks/5/file"] = Antwort(200, {"StackFileContent": "services: {}\n"})
+    sitzung.antworten["PUT /api/stacks/5"] = Antwort(200, {"Id": 5})
+    sitzung.antworten["POST /api/stacks/5/stop"] = Antwort(200, {"Id": 5})
+    sitzung.antworten["POST /api/stacks/5/start"] = Antwort(400, {"message": "Stack is already active"})
+    p = portainer(sitzung)
+    assert (await p.stack(5))["Status"] == 1
+    assert await p.stack_datei(5) == "services: {}\n"
+    await p.stack_aktualisieren(5, 2, "services: {a: 1}\n", [{"name": "A", "value": "1"}])
+    put = sitzung.anfragen[-1]
+    assert put["methode"] == "PUT" and put["params"] == {"endpointId": "2"}
+    assert put["json"] == {
+        "stackFileContent": "services: {a: 1}\n",
+        "env": [{"name": "A", "value": "1"}],
+        "prune": False,
+        "pullImage": False,
+    }
+    assert put["headers"]["X-API-Key"] == SCHLUESSEL
+    await p.stack_stoppen(5, 2)
+    assert sitzung.anfragen[-1]["url"].endswith("/api/stacks/5/stop")
+    with pytest.raises(api.PortainerFehler, match="HTTP 400: Stack is already active"):
+        await p.stack_starten(5, 2)
+
+
+async def test_stack_fehler_ohne_schluessel() -> None:
+    sitzung = Sitzung()
+    sitzung.antworten["GET /api/stacks/5"] = Antwort(401, {"message": "Unauthorized"})
+    sitzung.antworten["GET /api/stacks/6/file"] = Antwort(200, {"anders": 1})
+    p = portainer(sitzung)
+    with pytest.raises(api.PortainerAnmeldungFehler) as fehler:
+        await p.stack(5)
+    assert SCHLUESSEL not in str(fehler.value)
+    with pytest.raises(api.PortainerFehler, match="nicht lesbar"):
+        await p.stack_datei(6)
+    sitzung.antworten["GET /api/stacks/7"] = ClientConnectionError("weg")
+    with pytest.raises(api.PortainerFehler, match="keine Verbindung"):
+        await p.stack(7)
+
+
+async def test_image_laden_fehler_im_datenstrom() -> None:
+    sitzung = Sitzung()
+    gut = '{"status":"Pulling from freikin/dawarich"}\n{"status":"Download complete"}\n'
+    sitzung.antworten["POST /api/endpoints/2/docker/images/create"] = Antwort(200, roh=gut)
+    p = portainer(sitzung)
+    await p.image_laden(2, "freikin/dawarich:1.24.0")
+    assert sitzung.anfragen[-1]["params"] == {"fromImage": "freikin/dawarich", "tag": "1.24.0"}
+    await p.image_laden(2, "ghcr.io/paperless-ngx/paperless-ngx")
+    assert sitzung.anfragen[-1]["params"] == {"fromImage": "ghcr.io/paperless-ngx/paperless-ngx", "tag": "latest"}
+
+    kaputt = '{"status":"Pulling"}\n{"errorDetail":{"message":"manifest unknown"},"error":"manifest unknown"}\n'
+    sitzung.antworten["POST /api/endpoints/2/docker/images/create"] = Antwort(200, roh=kaputt)
+    with pytest.raises(api.PortainerFehler, match="manifest unknown"):
+        await p.image_laden(2, "freikin/dawarich:9.9.9")
+    with pytest.raises(api.PortainerFehler, match="unbekannt"):
+        await p.image_laden(2, "sha256:abc")
+
+
+async def test_stack_container_und_image_name() -> None:
+    sitzung = Sitzung()
+    sitzung.antworten["GET /api/endpoints/2/docker/containers/json"] = Antwort(200, [{"Names": ["/a"]}, "x"])
+    sitzung.antworten["/api/endpoints/2/docker/containers/abc/json"] = Antwort(
+        200, {"Config": {"Image": "freshrss/freshrss:latest"}}
+    )
+    sitzung.antworten["/api/endpoints/2/docker/containers/def/json"] = Antwort(200, {"Config": {"Image": "sha256:1"}})
+    p = portainer(sitzung)
+    assert await p.stack_container(2, "dawarich") == [{"Names": ["/a"]}]
+    assert sitzung.anfragen[-1]["params"]["filters"] == '{"label": ["com.docker.compose.project=dawarich"]}'
+    assert await p.image_name(2, "abc") == "freshrss/freshrss:latest"
+    assert await p.image_name(2, "def") is None
+    assert await p.image_name(2, "fehlt") is None
+
+
+# ---------------------------------------------------------------- DSM
+
+
+def dsm_info(anfrage: dict[str, Any]) -> Antwort:
+    """SYNO.API.Info: kennt Anmeldung und Snapshot."""
+    name = anfrage["data"]["query"]
+    bekannt = name in ("SYNO.API.Auth", "SYNO.Core.Share.Snapshot")
+    return Antwort(200, {"success": True, "data": {name: {"path": "entry.cgi", "maxVersion": 7}} if bekannt else {}})
+
+
+def dsm_sitzung(entry: Any) -> Sitzung:
+    sitzung = Sitzung()
+    sitzung.antworten["POST /webapi/query.cgi"] = dsm_info
+    sitzung.antworten["POST /webapi/entry.cgi"] = entry
+    return sitzung
+
+
+async def test_dsm_anmeldung_mit_code_und_geraetefreigabe() -> None:
+    def entry(anfrage: dict[str, Any]) -> Antwort:
+        daten = anfrage["data"]
+        if daten["api"] == "SYNO.API.Auth" and daten["method"] == "login":
+            if daten.get("otp_code") == "123456" or daten.get("device_id") == "did-xyz":
+                return Antwort(200, {"success": True, "data": {"sid": "s1", "synotoken": "t1", "did": "did-xyz"}})
+            return Antwort(200, {"success": False, "error": {"code": 403}})
+        if daten["api"] == "SYNO.Core.Share.Snapshot":
+            assert anfrage["headers"]["X-SYNO-TOKEN"] == "t1" and daten["_sid"] == "s1"
+            assert daten["name"] == "docker"
+            assert json.loads(daten["snapinfo"]) == {"desc": "Vor Update", "lock": False}
+            return Antwort(200, {"success": True, "data": "GMT+01-2026.12.01-20.31.05"})
+        return Antwort(200, {"success": True})
+
+    sitzung = dsm_sitzung(entry)
+    dsm = api.DsmApi(sitzung, "192.168.178.2:7106/", "peter", "geheimes-passwort")
+    assert dsm.url == "https://192.168.178.2:7106"
+    with pytest.raises(api.DsmAnmeldungFehler) as fehler:
+        await dsm.anmelden()
+    assert fehler.value.code == 403 and str(fehler.value) == "die DSM verlangt den 2-Faktor-Code"
+    assert await dsm.anmelden("123456") == "did-xyz"
+    login = [a for a in sitzung.anfragen if a["data"].get("method") == "login"][-1]["data"]
+    assert login["version"] == "6" and login["enable_device_token"] == "yes" and login["format"] == "sid"
+    assert login["session"] == "webui"
+    assert login["device_name"] == api.DsmApi.GERAET and "device_id" not in login
+    await dsm.snapshot_verfuegbar()
+    assert await dsm.snapshot_anlegen("docker", "Vor Update") == "GMT+01-2026.12.01-20.31.05"
+    await dsm.abmelden()
+    assert sitzung.anfragen[-1]["data"]["method"] == "logout"
+
+    # später: nur mit Gerätefreigabe, ohne Code
+    spaeter = api.DsmApi(sitzung, "https://192.168.178.2:7106", "peter", "geheimes-passwort", "did-xyz")
+    await spaeter.anmelden()
+    login = [a for a in sitzung.anfragen if a["data"].get("method") == "login"][-1]["data"]
+    assert login["device_id"] == "did-xyz" and "otp_code" not in login
+    # das Passwort taucht in keiner Fehlermeldung auf
+    assert "geheimes-passwort" not in str(fehler.value)
+
+
+async def test_dsm_fehler() -> None:
+    sitzung = dsm_sitzung(lambda anfrage: Antwort(200, {"success": False, "error": {"code": 407}}))
+    dsm = api.DsmApi(sitzung, "https://nas:7106", "peter", "pw")
+    with pytest.raises(api.DsmAnmeldungFehler, match="gesperrt"):
+        await dsm.anmelden()
+    with pytest.raises(api.DsmFehler, match="nicht angemeldet"):
+        await dsm.snapshot_anlegen("docker", "x")
+
+    # Paket fehlt → Schnittstelle unbekannt
+    ohne = Sitzung()
+    ohne.antworten["POST /webapi/query.cgi"] = Antwort(200, {"success": True, "data": {}})
+    with pytest.raises(api.DsmFehler, match="Snapshot Replication"):
+        await api.DsmApi(ohne, "https://nas:7106", "peter", "pw").snapshot_verfuegbar()
+
+    weg = Sitzung()
+    weg.antworten["POST /webapi/query.cgi"] = ClientConnectionError("weg")
+    with pytest.raises(api.DsmFehler, match="nicht erreichbar"):
+        await api.DsmApi(weg, "https://nas:7106", "peter", "pw").anmelden()
+
+
+async def test_docker_hub_hauptversion() -> None:
+    sitzung = Sitzung()
+    sitzung.antworten["/v2/repositories/library/postgres/tags"] = Antwort(
+        200, {"results": [{"name": "18beta1"}, {"name": "17.2"}, {"name": "17"}, {"name": "latest"}]}
+    )
+    hub = api.DockerHubApi(sitzung)
+    assert await hub.hauptversion("library/postgres") == 17
+    assert await hub.hauptversion("gibts/nicht") is None
+    sitzung.antworten["/v2/repositories/x/y/tags"] = ClientConnectionError("weg")
+    assert await hub.hauptversion("x/y") is None

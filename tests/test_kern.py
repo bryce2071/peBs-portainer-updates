@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
 from aiohttp_attrappe import Antwort, ClientConnectionError
-from ha_attrappe import UHR, ConfigEntry, ConfigEntryAuthFailed, FakeHass
+from ha_attrappe import UHR, ConfigEntry, ConfigEntryAuthFailed, FakeHass, HomeAssistantError, UpdateEntityFeature
 from nas import SCHLUESSEL, URL, Nas, container
 from portainer_updates import update as update_plattform
-from portainer_updates.const import CONF_SCHLUESSEL, CONF_SSL_PRUEFEN, CONF_URL, OPT_APPS
+from portainer_updates.const import (
+    CONF_DSM_BENUTZER,
+    CONF_DSM_GERAET,
+    CONF_DSM_PASSWORT,
+    CONF_DSM_URL,
+    CONF_SCHLUESSEL,
+    CONF_SSL_PRUEFEN,
+    CONF_URL,
+    OPT_APPS,
+)
 from portainer_updates.kern import PortainerUpdatesKern
 
 ALLE = ["2_dawarich", "2_eigenbau", "2_mealie", "2_paperlessngx", "2_portainer"]
@@ -43,7 +53,9 @@ async def test_abgleich() -> None:
     assert apps["2_dawarich"]["update"] and apps["2_dawarich"]["neues_image"] == "freikin/dawarich:1.24.0"
     assert apps["2_eigenbau"]["repo"] is None
     assert any("Kein GitHub-Repo" in h for h in apps["2_eigenbau"]["hinweise"])
-    assert len(nas.github_anfragen()) == 4
+    assert len(nas.github_anfragen("/releases/latest")) == 4
+    # für Apps mit Update zusätzlich die Liste der letzten Releases (Paperless, Dawarich, Portainer)
+    assert len(nas.github_anfragen("/releases?per_page=50")) == 3
     assert apps["2_portainer"]["installiert"] == "2.33.3" and apps["2_portainer"]["update"]
     # der Zugriffsschlüssel steht nirgends in den Daten
     assert SCHLUESSEL not in repr(kern.data)
@@ -53,13 +65,13 @@ async def test_github_nur_im_abstand_und_mit_etag() -> None:
     nas = Nas()
     _, _, kern = kern_bauen(nas)
     await kern.async_refresh()
-    assert len(nas.github_anfragen()) == 4
+    assert len(nas.github_anfragen()) == 7
     UHR.vor(minutes=15)
     await kern.async_refresh()
-    assert len(nas.github_anfragen()) == 4  # noch keine 6 Stunden her
+    assert len(nas.github_anfragen()) == 7  # noch keine 6 Stunden her – auch nicht für die Listen (404)
     UHR.vor(hours=6)
     await kern.async_refresh()
-    anfragen = nas.github_anfragen()
+    anfragen = nas.github_anfragen("/releases/latest")
     assert len(anfragen) == 8 and all(a["headers"].get("If-None-Match") for a in anfragen[4:])
     assert kern.data["apps"]["2_paperlessngx"]["neueste"] == "3.5.2"  # 304 = unverändert, alte Version bleibt
 
@@ -177,3 +189,208 @@ async def test_entitaeten_neu_und_aufraeumen() -> None:
     vorher = len(hass.geraete.geraete)
     await kern.async_refresh()
     assert len(hass.geraete.geraete) == vorher
+
+
+# ---------------------------------------------------------------- Zwischenversionen, Begleiter, Installieren
+
+
+def gh(tag: str, body: str) -> dict[str, Any]:
+    return {"tag_name": tag, "name": tag, "body": body, "html_url": f"https://github.com/x/releases/tag/{tag}"}
+
+
+async def test_zwischenversionen_und_begleiter() -> None:
+    nas = Nas()
+    nas.release_listen["Freika/dawarich"] = [
+        gh("1.24.0", "## Breaking changes\n- new env names"),
+        gh("1.23.1", "- Requires PostgreSQL 17 or newer"),
+        gh("1.23.0", "läuft schon"),
+    ]
+    nas.hub_tags["postgis/postgis"] = ["18-3.6-alpine", "17-3.5-alpine", "18beta1-3.6"]
+    nas.hub_tags["library/postgres"] = ["17", "16"]
+    _, _, kern = kern_bauen(nas)
+    await kern.async_refresh()
+    dawarich = kern.data["apps"]["2_dawarich"]
+    assert dawarich["zwischenversionen"] == ["1.24.0", "1.23.1"]
+    assert dawarich["notizen"].startswith("## 1.24.0") and "Requires PostgreSQL 17" in dawarich["notizen"]
+    assert [(f["version"], f["art"], f["sperrt"]) for f in dawarich["abhaengigkeiten"]] == [
+        ("1.24.0", "breaking", False),
+        ("1.23.1", "begleiter", True),
+    ]
+    assert dawarich["hauptversionssprung"] is False
+    db = dawarich["weitere"][0]
+    assert (db["hauptversion"], db["neue_hauptversion"]) == (17, 18)
+    paperless_db = kern.data["apps"]["2_paperlessngx"]["weitere"][0]
+    assert (paperless_db["hauptversion"], paperless_db["neue_hauptversion"]) == (17, None)
+    # Paperless ohne Release-Liste (404): Prüfung mit den Notizen der neuesten Version
+    assert kern.data["apps"]["2_paperlessngx"]["zwischenversionen"] == []
+
+    # Docker Hub nur einmal am Tag, die Listen nur im GitHub-Abstand
+    anzahl_hub, anzahl_listen = len(nas.hub_anfragen()), len(nas.github_anfragen("per_page=50"))
+    UHR.vor(hours=7)
+    await kern.async_refresh()
+    assert len(nas.hub_anfragen()) == anzahl_hub
+    assert len(nas.github_anfragen("per_page=50")) == anzahl_listen + 3
+    UHR.vor(hours=18)
+    await kern.async_refresh()
+    assert len(nas.hub_anfragen()) == anzahl_hub + 2
+
+
+async def test_gestoppter_stack_bleibt() -> None:
+    nas = Nas()
+    _, _, kern = kern_bauen(nas)
+    await kern.async_refresh()
+    assert kern.data["apps"]["2_dawarich"]["installierbar"]
+    # Portainer entfernt beim Stoppen die Container – der Stack bleibt in der Liste
+    nas.container = [c for c in nas.container if c["Labels"].get("com.docker.compose.project") != "dawarich"]
+    await kern.async_refresh()
+    dawarich = kern.data["apps"]["2_dawarich"]
+    assert dawarich["zustand"] == "gestoppt" and dawarich["installiert"] == "1.23.0"
+    assert "Der Stack dawarich ist gestoppt." in dawarich["hinweise"]
+    assert not dawarich["installierbar"] and "erst in Portainer starten" in dawarich["install_grund"]
+    # Stack gelöscht → App weg
+    nas.stacks = [s for s in nas.stacks if s["Name"] != "dawarich"]
+    await kern.async_refresh()
+    assert "2_dawarich" not in kern.data["apps"]
+
+
+class SchreibPortainer:
+    """Liest über die nachgebaute Portainer-API, schreibt in die Attrappe aus test_installation."""
+
+    SCHREIBEN = {
+        "stack",
+        "stack_datei",
+        "stack_container",
+        "image_laden",
+        "stack_stoppen",
+        "stack_starten",
+        "stack_aktualisieren",
+    }
+
+    def __init__(self, echt: Any, attrappe: Any) -> None:
+        self._echt = echt
+        self._attrappe = attrappe
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._attrappe if name in self.SCHREIBEN else self._echt, name)
+
+
+def mit_dsm(eintrag: ConfigEntry, geraet: str | None = "did-1") -> None:
+    eintrag.data = {
+        **eintrag.data,
+        CONF_DSM_URL: "https://192.168.178.2:7106",
+        CONF_DSM_BENUTZER: "nutzer",
+        CONF_DSM_PASSWORT: "pw",
+        CONF_DSM_GERAET: geraet,
+    }
+
+
+async def test_installieren_pruefungen() -> None:
+    nas = Nas()
+    _, eintrag, kern = kern_bauen(nas)
+    await kern.async_refresh()
+    dawarich = kern.data["apps"]["2_dawarich"]
+    assert dawarich["installierbar"] and dawarich["install_aktion"] == "update"
+    assert dawarich["snapshot_bereit"] is False
+
+    with pytest.raises(HomeAssistantError, match="nicht"):
+        await kern.async_installieren("2_gibtsnicht")
+    with pytest.raises(HomeAssistantError, match="Portainer kann sich nicht selbst aktualisieren"):
+        await kern.async_installieren("2_portainer")
+    with pytest.raises(HomeAssistantError, match="Nur Stacks"):
+        await kern.async_installieren("2_mealie")  # Stack nicht in Portainer angelegt
+    with pytest.raises(HomeAssistantError, match="passt nicht"):
+        await kern.async_installieren("2_dawarich", version="1.25.0")
+    with pytest.raises(HomeAssistantError, match="Zugang zur DSM"):
+        await kern.async_installieren("2_dawarich", snapshot=True)
+
+    dawarich["hauptversionssprung"] = True
+    with pytest.raises(HomeAssistantError, match="Hauptversion"):
+        await kern.async_installieren("2_dawarich", snapshot=False)
+    dawarich["hauptversionssprung"] = False
+    fund = {"version": "1.24.0", "text": "requires redis 8", "art": "begleiter", "sperrt": True}
+    dawarich["abhaengigkeiten"] = [fund]
+    with pytest.raises(HomeAssistantError, match="bestätigen"):
+        await kern.async_installieren("2_dawarich", snapshot=False)
+    assert kern.laeufe == {}
+
+
+async def test_installieren_ueber_kern() -> None:
+    from test_installation import Dsm, Portainer
+
+    nas = Nas()
+    hass, eintrag, kern = kern_bauen(nas)
+    mit_dsm(eintrag)
+    await kern.async_refresh()
+    attrappe, dsm = Portainer(), Dsm()
+    dsm.geraet = "did-neu"  # die DSM vergibt eine neue Gerätefreigabe → wird gespeichert
+    kern.portainer = SchreibPortainer(kern.portainer, attrappe)  # type: ignore[assignment]
+    kern._dsm = lambda: dsm  # type: ignore[method-assign]
+
+    entitaeten: list[Any] = []
+    await update_plattform.async_setup_entry(hass, eintrag, entitaeten.extend)
+    entitaet = next(e for e in entitaeten if e._app_id == "2_dawarich")
+    merkmale = entitaet.supported_features
+    assert merkmale & UpdateEntityFeature.INSTALL and merkmale & UpdateEntityFeature.PROGRESS
+    assert merkmale & UpdateEntityFeature.BACKUP and merkmale & UpdateEntityFeature.RELEASE_NOTES
+    mealie = next(e for e in entitaeten if e._app_id == "2_mealie")  # latest → nur festschreiben, kein HA-Update
+    assert mealie.supported_features == UpdateEntityFeature.RELEASE_NOTES
+
+    # Fortschritt während des Laufs
+    gesehen: list[tuple[bool, int | None]] = []
+    kern.async_add_listener(lambda: gesehen.append((entitaet.in_progress, entitaet.update_percentage)))
+    await kern.async_installieren("2_dawarich", version="1.24.0", snapshot=True)
+
+    lauf = kern.laeufe["2_dawarich"]
+    assert lauf["status"] == "fertig" and lauf["snapshots"] == ["docker: GMT+01-2026.12.01-20.31.05"]
+    assert (True, 0) in gesehen and any(laeuft and 0 < (p or 0) < 100 for laeuft, p in gesehen)
+    assert entitaet.in_progress is False and entitaet.update_percentage is None
+    attribute = entitaet.extra_state_attributes
+    assert attribute["lauf"]["status"] == "fertig" and attribute["lauf"] is not kern.laeufe["2_dawarich"]
+    assert attribute["installation_laeuft"] is False
+    assert eintrag.data[CONF_DSM_GERAET] == "did-neu"
+    assert "freikin/dawarich:1.24.0" in attrappe.datei
+
+    # nach 12 Stunden verschwindet das Ergebnis
+    UHR.vor(hours=13)
+    await kern.async_refresh()
+    assert kern.laeufe == {}
+
+
+async def test_nur_ein_update_gleichzeitig_und_ha_dialog() -> None:
+    from test_installation import Portainer
+
+    nas = Nas()
+    hass, eintrag, kern = kern_bauen(nas)
+    await kern.async_refresh()
+    attrappe = Portainer()
+    weiter = asyncio.Event()
+    laden = attrappe.image_laden
+
+    async def langsam(umgebung: Any, image: str) -> None:
+        await weiter.wait()
+        await laden(umgebung, image)
+
+    attrappe.image_laden = langsam  # type: ignore[method-assign]
+    kern.portainer = SchreibPortainer(kern.portainer, attrappe)  # type: ignore[assignment]
+    entitaeten: list[Any] = []
+    await update_plattform.async_setup_entry(hass, eintrag, entitaeten.extend)
+    entitaet = next(e for e in entitaeten if e._app_id == "2_dawarich")
+    assert not entitaet.supported_features & UpdateEntityFeature.BACKUP  # kein DSM-Zugang
+
+    await entitaet.async_install(None, backup=False)  # aus Einstellungen → Updates: läuft im Hintergrund
+    await asyncio.sleep(0)
+    assert kern.installation_laeuft and entitaet.in_progress
+    assert entitaet.extra_state_attributes["installation_laeuft"] is True
+    with pytest.raises(HomeAssistantError, match="schon ein Update"):
+        await kern.async_installieren("2_paperlessngx", snapshot=False)
+    weiter.set()
+    await hass.aufgaben[-1]
+    assert kern.laeufe["2_dawarich"]["status"] == "fertig" and not kern.installation_laeuft
+
+    mealie = next(e for e in entitaeten if e._app_id == "2_mealie")  # Stack nicht in Portainer angelegt
+    with pytest.raises(HomeAssistantError, match="Nur Stacks"):
+        await mealie.async_install(None, backup=False)
+    paperless = next(e for e in entitaeten if e._app_id == "2_paperlessngx")
+    kern.data["apps"]["2_paperlessngx"]["hauptversionssprung"] = True
+    with pytest.raises(HomeAssistantError, match="in der Karte prüfen und bestätigen"):
+        await paperless.async_install(None, backup=False)

@@ -46,6 +46,9 @@ class Antwort:
     async def json(self, content_type: Any = None) -> Any:
         return json.loads(self._text)
 
+    async def text(self) -> str:
+        return self._text
+
     async def __aenter__(self) -> Antwort:
         return self
 
@@ -54,7 +57,12 @@ class Antwort:
 
 
 class Sitzung:
-    """Antwortet je URL-Pfad mit einer vorbereiteten Antwort und merkt sich die Anfragen."""
+    """Antwortet je URL-Pfad mit einer vorbereiteten Antwort und merkt sich die Anfragen.
+
+    ``get`` (und ``request("GET", …)``) sucht unter dem Pfad; andere Methoden unter „METHODE Pfad“, z. B.
+    „PUT /api/stacks/5“. Eine Funktion als Antwort bekommt bei ``get`` die Kopfzeilen, bei ``request`` die ganze
+    Anfrage (methode, url, params, json, data, headers).
+    """
 
     def __init__(self) -> None:
         self.antworten: dict[str, Any] = {}
@@ -69,4 +77,37 @@ class Sitzung:
                 if callable(antwort):
                     return antwort(headers)
                 return antwort
+        return Antwort(404, {"message": "Not Found"})
+
+    def request(
+        self,
+        methode: str,
+        url: str,
+        *,
+        params: dict[str, str] | None = None,
+        json: Any = None,
+        data: Any = None,
+        headers: dict[str, str],
+        timeout: Any,
+    ) -> Antwort:
+        anfrage = {
+            "methode": methode,
+            "url": url,
+            "params": params,
+            "json": json,
+            "data": data,
+            "headers": dict(headers),
+        }
+        self.anfragen.append(anfrage)
+        schluessel = [f"{methode} "] if methode != "GET" else [f"{methode} ", ""]
+        for vorne in schluessel:
+            for pfad, antwort in self.antworten.items():
+                if not pfad.startswith(vorne) or (vorne == "" and pfad.split(" ", 1)[0].isupper()):
+                    continue
+                if url.endswith(pfad[len(vorne) :]):
+                    if isinstance(antwort, BaseException):
+                        raise antwort
+                    if callable(antwort):
+                        return antwort(anfrage)
+                    return antwort
         return Antwort(404, {"message": "Not Found"})

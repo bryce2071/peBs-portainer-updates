@@ -1,6 +1,8 @@
 """Je App eine Update-Entität: installierte Version (Portainer) und neueste Version (GitHub).
 
-Home Assistant zeigt sie unter Einstellungen → Updates – mit Release-Notes und „Überspringen“.
+Home Assistant zeigt sie unter Einstellungen → Updates – mit Release-Notes und „Überspringen“. Apps aus einem
+Portainer-Stack lassen sich auch dort installieren (mit Fortschritt; „Sicherung“ = Snapshot über die DSM). Eine neue
+Hauptversion oder Anforderungen an Datenbank & Co. muss man in der Karte bestätigen.
 Neue Stacks in Portainer bekommen automatisch eine Entität; verschwundene oder ausgeblendete Apps werden samt Gerät
 entfernt, sobald alle Umgebungen von Portainer geantwortet haben.
 """
@@ -12,6 +14,7 @@ from typing import Any
 from homeassistant.components.update import UpdateEntity, UpdateEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -22,7 +25,20 @@ from .const import DOMAIN, MARKER
 from .kern import PortainerUpdatesKern
 
 # Attribute, die nur die Karte braucht – nicht in der Datenbank speichern
-_NICHT_SPEICHERN = frozenset({"anleitung", "hinweise", "weitere", "eigener_hinweis", "tipp", "container_namen"})
+_NICHT_SPEICHERN = frozenset(
+    {
+        "anleitung",
+        "hinweise",
+        "weitere",
+        "eigener_hinweis",
+        "tipp",
+        "container_namen",
+        "abhaengigkeiten",
+        "zwischenversionen",
+        "lauf",
+        "install_grund",
+    }
+)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
@@ -60,7 +76,6 @@ def _aufraeumen(hass: HomeAssistant, entry: ConfigEntry, aktiv: set[str]) -> set
 class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
     _attr_has_entity_name = True
     _attr_translation_key = "app"
-    _attr_supported_features = UpdateEntityFeature.RELEASE_NOTES
     _unrecorded_attributes = _NICHT_SPEICHERN
 
     def __init__(self, kern: PortainerUpdatesKern, app_id: str) -> None:
@@ -113,6 +128,34 @@ class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
         repo = (self._app or {}).get("repo")
         return f"https://github.com/{repo.split('/', 1)[0]}.png?size=96" if repo else None
 
+    @property
+    def supported_features(self) -> UpdateEntityFeature:
+        """Installieren nur, wenn es ein Update gibt und die App ein Portainer-Stack ist; Sicherung = Snapshot."""
+        app = self._app or {}
+        merkmale = UpdateEntityFeature.RELEASE_NOTES
+        if (app.get("installierbar") and app.get("install_aktion") == "update") or self.in_progress:
+            merkmale |= UpdateEntityFeature.INSTALL | UpdateEntityFeature.PROGRESS
+            if app.get("snapshot_bereit"):
+                merkmale |= UpdateEntityFeature.BACKUP
+        return merkmale
+
+    @property
+    def in_progress(self) -> bool:
+        lauf = self.coordinator.lauf(self._app_id)
+        return bool(lauf and lauf.get("status") == "laeuft")
+
+    @property
+    def update_percentage(self) -> int | None:
+        lauf = self.coordinator.lauf(self._app_id)
+        return int(lauf.get("prozent") or 0) if lauf and lauf.get("status") == "laeuft" else None
+
+    async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
+        """Aus Einstellungen → Updates: startet das Update im Hintergrund (Fortschritt über in_progress)."""
+        app = self._app or {}
+        if app.get("install_aktion") != "update":
+            raise HomeAssistantError(app.get("install_grund") or "Für diese App gibt es kein Update zum Installieren.")
+        await self.coordinator.async_installieren(self._app_id, version=version, snapshot=backup, warten=False)
+
     def version_is_newer(self, latest_version: str, installed_version: str) -> bool:
         """Gleicher Vergleich wie in der Logik – auch für Build-Nummern wie 1.31.0-ls334."""
         return logik.ist_neuer(latest_version, installed_version)
@@ -148,5 +191,18 @@ class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
             "anleitung": app.get("anleitung"),
             "tipp": app.get("tipp"),
             "eigener_hinweis": app.get("hinweis"),
+            "stack_id": app.get("stack_id"),
+            "installierbar": app.get("installierbar"),
+            "install_aktion": app.get("install_aktion"),
+            "install_ziel": app.get("install_ziel"),
+            "install_image": app.get("install_image"),
+            "install_grund": app.get("install_grund"),
+            "snapshot_bereit": app.get("snapshot_bereit"),
+            "hauptversionssprung": app.get("hauptversionssprung"),
+            "abhaengigkeiten": app.get("abhaengigkeiten"),
+            "zwischenversionen": app.get("zwischenversionen"),
+            "zwischen_unvollstaendig": app.get("zwischen_unvollstaendig"),
+            "lauf": self.coordinator.lauf(self._app_id),
+            "installation_laeuft": self.coordinator.installation_laeuft,
             "geprueft": (self.coordinator.data or {}).get("geprueft"),
         }

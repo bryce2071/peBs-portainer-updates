@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from functools import cmp_to_key
 import re
 from typing import Any
 
@@ -376,6 +377,26 @@ def _bevorzugt(kandidaten: list[dict[str, Any]], projekt: str | None) -> dict[st
     return sorted(kandidaten, key=rang)[0]
 
 
+def gestoppte_behalten(
+    apps: dict[str, dict[str, Any]],
+    vorher: dict[str, dict[str, Any]],
+    stack_ids: dict[tuple[Any, str], int],
+    laufende: set[str] | None = None,
+) -> None:
+    """Gestoppte Stacks (Portainer entfernt beim Stoppen die Container) und Apps mitten im Update behalten.
+
+    Sonst würde die App samt Gerät verschwinden, solange der Stack gestoppt ist.
+    """
+    for app_id, alt in vorher.items():
+        if app_id in apps:
+            continue
+        stack_da = alt.get("art") == "stack" and (alt.get("umgebung_id"), str(alt.get("stack"))) in stack_ids
+        if stack_da or app_id in (laufende or set()):
+            kopie = {k: v for k, v in alt.items() if k in _APP_GRUNDDATEN}
+            kopie.update(zustand="gestoppt", status="Stack gestoppt")
+            apps[app_id] = kopie
+
+
 def apps_bilden(
     container: list[dict[str, Any]], optionen: dict[str, dict[str, Any]] | None = None
 ) -> dict[str, dict[str, Any]]:
@@ -441,6 +462,36 @@ def apps_bilden(
             "ausgeblendet": bool(opt.get("aus")),
         }
     return apps
+
+
+# Felder aus apps_bilden – alles andere wird bei jedem Abgleich neu berechnet
+_APP_GRUNDDATEN = frozenset(
+    {
+        "id",
+        "art",
+        "stack",
+        "umgebung_id",
+        "umgebung",
+        "name",
+        "container",
+        "container_namen",
+        "dienst",
+        "zustand",
+        "status",
+        "image",
+        "image_name",
+        "tag",
+        "fest",
+        "beweglich",
+        "installiert",
+        "installiert_quelle",
+        "repo",
+        "repo_quelle",
+        "weitere",
+        "hinweis",
+        "ausgeblendet",
+    }
+)
 
 
 # ---------------------------------------------------------------- GitHub
@@ -561,7 +612,10 @@ def hinweise(app: dict[str, Any]) -> list[str]:
                 f"Die Datenbank {c['name']} ({c['image']}) läuft ohne feste Version – trage mindestens die "
                 "Hauptversion ein (z. B. postgres:16), sonst kann ein Re-pull sie unbrauchbar machen."
             )
-    if app.get("zustand") and app["zustand"] != "running":
+    if app.get("zustand") == "gestoppt":
+        was = f"Der Stack {app['stack']}" if app.get("stack") else f"Der Container {app.get('container')}"
+        liste.append(f"{was} ist gestoppt.")
+    elif app.get("zustand") and app["zustand"] != "running":
         liste.append(f"Der Container {app['container']} läuft gerade nicht ({app['zustand']}).")
     return liste
 
@@ -618,3 +672,245 @@ def stack_ids_bilden(stacks: Any) -> dict[tuple[Any, str], int]:
             if isinstance(s, dict) and s.get("Name") is not None and s.get("Id") is not None:
                 ergebnis[(s.get("EndpointId"), str(s["Name"]))] = s["Id"]
     return ergebnis
+
+
+# ---------------------------------------------------------------- Zwischenversionen und Abhängigkeiten
+
+
+def _versionen_vergleichen(a: Any, b: Any) -> int:
+    return 1 if ist_neuer(a, b) else -1 if ist_neuer(b, a) else 0
+
+
+def release_liste_unvollstaendig(daten: Any, installiert: Any) -> bool:
+    """Reicht die Liste der letzten Releases nicht bis zur installierten Version zurück (sehr alte Version)?"""
+    if not isinstance(daten, list) or len(daten) < 50:
+        return False
+    versionen = [r["version"] for r in (release_auswerten(e) for e in daten) if r]
+    return bool(versionen) and all(ist_neuer(v, installiert) for v in versionen)
+
+
+def zwischen_releases(daten: Any, installiert: Any, neueste: Any) -> list[dict[str, Any]]:
+    """Alle stabilen Releases nach der installierten bis zur neuesten Version, neueste zuerst (aus /releases)."""
+    if not isinstance(daten, list):
+        return []
+    liste = []
+    gesehen: set[str] = set()
+    for eintrag in daten:
+        release = release_auswerten(eintrag)
+        if not release or release["vorab"] or release["version"] in gesehen:
+            continue
+        if ist_neuer(release["version"], installiert) and not ist_neuer(release["version"], neueste):
+            liste.append(release)
+            gesehen.add(release["version"])
+    liste.sort(key=cmp_to_key(lambda a, b: _versionen_vergleichen(a["version"], b["version"])), reverse=True)
+    return liste
+
+
+def notizen_zusammenfassen(releases: list[dict[str, Any]]) -> str:
+    """Release-Notes mehrerer Versionen untereinander, neueste zuerst."""
+    teile = []
+    for r in releases:
+        kopf = f"## {r.get('name') or r.get('tag')}"
+        if r.get("veroeffentlicht"):
+            kopf += f"\n_veröffentlicht {str(r['veroeffentlicht'])[:10]}_"
+        teile.append(f"{kopf}\n\n{r.get('notizen') or '(keine Notizen)'}")
+    return "\n\n---\n\n".join(teile)[:MAX_NOTIZEN]
+
+
+_BEGLEITER_WORTE = re.compile(
+    r"\b(postgres(?:ql)?|postgis|pgvector|mariadb|mysql|mongo(?:db)?|redis|valkey|gotenberg|tika|elasticsearch|"
+    r"meilisearch)\b",
+    re.IGNORECASE,
+)
+_PFLICHT_WORTE = re.compile(
+    r"\b(require[sd]?|requirement|minimum|at least|upgrade[sd]?|migrat\w*|no longer support\w*|"
+    r"drop(?:ped|s)? support|deprecat\w*|breaking|incompatib\w*|must|benötigt|mindestens|nicht mehr unterstützt)",
+    re.IGNORECASE,
+)
+_BREAKING = re.compile(r"\bbreaking\b", re.IGNORECASE)
+_RAUSCHEN = re.compile(r"\b(chore|bump(?:ed|s)?|dependabot|deps?)\b|^\W*$", re.IGNORECASE)
+
+
+def abhaengigkeiten_pruefen(releases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Stellen in den Release-Notes, die Datenbank, Redis & Co. betreffen oder „Breaking“ melden.
+
+    Erwähnt eine Zeile einen Begleiter zusammen mit einer Anforderung („requires PostgreSQL 15“, „minimum Redis
+    version“), sperrt sie das Installieren, bis du es bestätigst. „Breaking Changes“ allein ist nur ein Hinweis.
+    Abhängigkeits-Updates von Bots („Chore(deps): Bump …“) zählen nicht.
+    """
+    funde: list[dict[str, Any]] = []
+    gesehen: set[str] = set()
+    for release in releases:
+        for zeile in str(release.get("notizen") or "").splitlines():
+            text = re.sub(r"^[\s>*\-•#]+", "", zeile).strip()
+            if not text or _RAUSCHEN.search(text):
+                continue
+            begleiter = _BEGLEITER_WORTE.search(text)
+            if begleiter and _PFLICHT_WORTE.search(text):
+                art, sperrt = "begleiter", True
+            elif _BREAKING.search(text):
+                art, sperrt = "breaking", False
+            else:
+                continue
+            kurz = text[:300]
+            if kurz.lower() in gesehen:
+                continue
+            gesehen.add(kurz.lower())
+            funde.append({"version": release.get("version"), "text": kurz, "art": art, "sperrt": sperrt})
+    return funde[:15]
+
+
+def ist_hauptversionssprung(alt: Any, neu: Any) -> bool:
+    """3.5.1 → 4.0.0 ja, 3.5.1 → 3.6.0 nein; bei 0.x zählt schon die zweite Stelle (0.36 → 0.37)."""
+    a = version_teile(alt)
+    b = version_teile(neu)
+    if a is None or b is None:
+        return False
+    if a[0][0] != b[0][0]:
+        return True
+    return a[0][0] == 0 and len(a[0]) > 1 and len(b[0]) > 1 and a[0][1] != b[0][1]
+
+
+def hauptversion_aus_tag(tag: Any) -> int | None:
+    """'16' → 16, '17-3.5-alpine' → 17, '7.4-alpine' → 7, 'latest' → None."""
+    treffer = re.match(r"^v?(\d{1,3})(?:[.\-]|$)", str(tag or ""))
+    return int(treffer.group(1)) if treffer else None
+
+
+_VORAB_TAG = re.compile(r"alpha|beta|rc\d|[-.]rc|dev|nightly|preview|snapshot|test|edge|unstable", re.IGNORECASE)
+
+
+def hoechste_hauptversion(tags: Any) -> int | None:
+    """Höchste Hauptversion aus einer Liste von Tag-Namen (Docker Hub), ohne Vorabversionen (18beta1, 9.0-rc1 …)."""
+    werte = [hauptversion_aus_tag(t) for t in (tags or []) if isinstance(t, str) and not _VORAB_TAG.search(t)]
+    werte = [w for w in werte if w is not None]
+    return max(werte) if werte else None
+
+
+def begleiter_bewerten(
+    weitere: list[dict[str, Any]], hauptversionen: dict[str, int | None], haupt_image: Any = None
+) -> None:
+    """Je Begleiter: eingetragene Hauptversion und ob es auf Docker Hub schon eine neuere gibt.
+
+    Begleiter mit demselben Image wie die App (Dawarich: Sidekiq) laufen beim Update der App mit – ohne eigenen Hinweis.
+    """
+    haupt = image_zerlegen(haupt_image).get("repository") if haupt_image else None
+    for c in weitere:
+        bild = image_zerlegen(c.get("image"))
+        gleich = haupt is not None and bild.get("repository") == haupt
+        laeuft = None if gleich else hauptversion_aus_tag(bild.get("tag"))
+        neueste = hauptversionen.get(bild.get("repository") or "")
+        c["gleiches_image"] = gleich
+        c["hauptversion"] = laeuft
+        c["neue_hauptversion"] = neueste if laeuft is not None and neueste is not None and neueste > laeuft else None
+
+
+def gleiches_image(a: Any, b: Any) -> bool:
+    """'docker.io/freshrss/freshrss:1.24.3' und 'freshrss/freshrss:1.24.3' sind dasselbe Image."""
+    x, y = image_zerlegen(a), image_zerlegen(b)
+    if not x.get("repository") or not y.get("repository"):
+        return str(a or "") == str(b or "")
+    return all(x.get(k) == y.get(k) for k in ("registry", "repository", "tag", "digest"))
+
+
+# ---------------------------------------------------------------- Installieren
+
+
+def install_planen(app: dict[str, Any], snapshot_bereit: bool) -> None:
+    """Ob und wie sich die App von Home Assistant aus aktualisieren lässt.
+
+    - „update“: neuere Version da → Image-Zeile auf die neue Version ändern.
+    - „festschreiben“: läuft mit latest, aber die Version ist bekannt → genau diese Version fest eintragen.
+    """
+    app.update(
+        installierbar=False,
+        install_aktion=None,
+        install_ziel=None,
+        install_image=None,
+        install_grund=None,
+        snapshot_bereit=snapshot_bereit,
+    )
+    if image_zerlegen(app.get("image")).get("repository") in PORTAINER_IMAGES:
+        if app.get("update") or app.get("beweglich"):
+            app["install_grund"] = "Portainer kann sich nicht selbst aktualisieren – das geht im Container Manager."
+        return
+    if app.get("art") != "stack" or app.get("stack_id") is None:
+        if app.get("update") or app.get("beweglich"):
+            app["install_grund"] = "Nur Stacks, die in Portainer angelegt sind, lassen sich von hier aus aktualisieren."
+        return
+    if app.get("zustand") == "gestoppt":
+        if app.get("update") or app.get("beweglich"):
+            app["install_grund"] = "Der Stack ist gestoppt – erst in Portainer starten."
+        return
+    if not app.get("installiert"):
+        if app.get("update") or app.get("beweglich"):
+            app["install_grund"] = "Die laufende Version ist unbekannt."
+        return
+    if app.get("update") and app.get("neues_image"):
+        app.update(
+            installierbar=True, install_aktion="update", install_ziel=app["neueste"], install_image=app["neues_image"]
+        )
+    elif app.get("beweglich"):
+        tag = neues_tag(None, app["installiert"], app.get("neuestes_tag"), app.get("repo"))
+        app.update(
+            installierbar=True,
+            install_aktion="festschreiben",
+            install_ziel=app["installiert"],
+            install_image=f"{app['image_name']}:{tag}",
+        )
+
+
+def image_ersetzen(datei: str, alt: str, neu: str) -> tuple[str, int]:
+    """Image-Zeile(n) im Stack ersetzen: genau dieses Image, bei latest auch ohne Tag geschrieben.
+
+    Benutzen mehrere Dienste dasselbe Image (Dawarich: App und Sidekiq), werden alle umgestellt.
+    """
+    bild = image_zerlegen(alt)
+    basis = bild.get("basis")
+    if not basis:
+        return datei, 0
+    if bild.get("tag") == "latest":
+        muster = re.escape(basis) + r"(?::latest)?"
+    elif bild.get("tag"):
+        muster = re.escape(basis) + ":" + re.escape(str(bild["tag"]))
+    else:
+        return datei, 0
+    regel = re.compile(r"(?<=[\s:\"'=])" + muster + r"(?=[\s\"'#]|$)", re.MULTILINE)
+    return regel.subn(neu, datei)
+
+
+def freigaben_aus_mounts(container: list[dict[str, Any]]) -> list[str]:
+    """Freigegebene Ordner der NAS, in denen die Container ihre Daten haben (/volume1/docker/… → docker)."""
+    freigaben: set[str] = set()
+    for c in container:
+        for mount in c.get("Mounts") or []:
+            treffer = re.match(r"^/volume\d+/([^/@][^/]*)/", str(mount.get("Source") or "") + "/")
+            if mount.get("Type") == "bind" and treffer:
+                freigaben.add(treffer.group(1))
+    return sorted(freigaben)
+
+
+def container_name(container: dict[str, Any]) -> str:
+    return str((container.get("Names") or ["?"])[0]).lstrip("/")
+
+
+def container_bereit(container: list[dict[str, Any]], haupt: str | None = None) -> tuple[str, str | None]:
+    """("bereit" | "wartet" | "fehler", Text) – alle Container laufen und sind (falls geprüft) gesund.
+
+    Ein Begleiter, der sich sauber beendet hat („Exited (0)“), war eine einmalige Aufgabe (z. B. Migration).
+    """
+    if not container:
+        return "wartet", "noch keine Container"
+    for c in container:
+        name = container_name(c)
+        zustand = str(c.get("State") or "")
+        status = str(c.get("Status") or "")
+        if zustand == "exited" and status.startswith("Exited (0)") and name != haupt:
+            continue
+        if zustand in ("exited", "dead"):
+            return "fehler", f"Container {name} ist beendet ({status})"
+        if zustand != "running":
+            return "wartet", f"Container {name}: {status or zustand}"
+        if "health: starting" in status or "unhealthy" in status:
+            return "wartet", f"Container {name}: {status}"
+    return "bereit", None

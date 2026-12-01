@@ -6,6 +6,7 @@ durchspielen. Ob die echte Home-Assistant-API genau so aussieht, prüfen diese T
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import types
 from collections.abc import Callable
@@ -138,6 +139,13 @@ class DataUpdateCoordinator[T]:
         self._zuhoerer.append(zuhoerer)
         return lambda: self._zuhoerer.remove(zuhoerer)
 
+    def async_update_listeners(self) -> None:
+        for zuhoerer in list(self._zuhoerer):
+            zuhoerer()
+
+    async def async_request_refresh(self) -> None:
+        await self.async_refresh()
+
 
 class CoordinatorEntity[T]:
     def __init__(self, coordinator: Any) -> None:
@@ -260,11 +268,33 @@ class _Konfig:
         self.werte = werte
 
 
+class Eintraege:
+    """hass.config_entries – nur async_update_entry (merkt sich die Aufrufe)."""
+
+    def __init__(self) -> None:
+        self.aenderungen: list[dict[str, Any]] = []
+
+    def async_update_entry(self, eintrag: Any, *, data: Any = None, options: Any = None) -> bool:
+        if data is not None:
+            eintrag.data = dict(data)
+        if options is not None:
+            eintrag.options = dict(options)
+        self.aenderungen.append({"data": data, "options": options})
+        return True
+
+
 class FakeHass:
     def __init__(self, sitzung: Any) -> None:
         self.sitzung = sitzung
         self.geraete = GeraeteRegister()
         self.data: dict[str, Any] = {}
+        self.config_entries = Eintraege()
+        self.aufgaben: list[asyncio.Task[Any]] = []
+
+    def async_create_background_task(self, coro: Any, name: str) -> asyncio.Task[Any]:
+        aufgabe = asyncio.get_running_loop().create_task(coro, name=name)
+        self.aufgaben.append(aufgabe)
+        return aufgabe
 
 
 def installieren() -> None:
@@ -285,6 +315,7 @@ def installieren() -> None:
         utcnow=lambda: UHR.jetzt,
         as_local=lambda d: d.astimezone(ZEITZONE),
         utc_from_timestamp=lambda ts: datetime.fromtimestamp(ts, tz=UTC),
+        parse_datetime=lambda text: datetime.fromisoformat(text),
     )
     _modul("homeassistant.helpers.aiohttp_client", async_get_clientsession=lambda hass, verify_ssl=True: hass.sitzung)
     _modul(
