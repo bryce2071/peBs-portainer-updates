@@ -1,0 +1,265 @@
+"""Einrichtung (Portainer-Adresse und Zugriffsschlüssel), neue Anmeldung, Neukonfiguration und Optionen.
+
+Optionen als Menü: „Allgemein“ (wie oft fragen), „App anpassen“ (Name, GitHub-Repo, Haupt-Container, eigener
+Hinweis, ausblenden) und „Speichern“. Die App-Liste kommt aus der laufenden Integration.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+import voluptuous as vol
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    BooleanSelector,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
+
+from .api import PortainerAnmeldungFehler, PortainerApi, PortainerFehler, adresse_normal
+from .const import (
+    CONF_SCHLUESSEL,
+    CONF_SSL_PRUEFEN,
+    CONF_URL,
+    DOMAIN,
+    NAME,
+    OPT_APPS,
+    OPT_GITHUB_STD,
+    OPT_PORTAINER_MIN,
+    STANDARD_GITHUB_STD,
+    STANDARD_PORTAINER_MIN,
+    STANDARD_URL,
+)
+from .logik import repo_normal
+
+_PASSWORT = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+
+
+async def _pruefen(hass: HomeAssistant, url: str, schluessel: str, ssl: bool) -> str | None:
+    """Verbindung testen → Fehlerschlüssel oder None."""
+    api = PortainerApi(async_get_clientsession(hass, verify_ssl=ssl), url, schluessel)
+    try:
+        umgebungen = await api.umgebungen()
+    except PortainerAnmeldungFehler:
+        return "anmeldung"
+    except PortainerFehler:
+        return "keine_verbindung"
+    if not umgebungen:
+        return "keine_umgebung"
+    return None
+
+
+def _zugang_schema(werte: Mapping[str, Any], mit_schluessel: bool = True) -> vol.Schema:
+    felder: dict[Any, Any] = {
+        vol.Required(CONF_URL, default=werte.get(CONF_URL, STANDARD_URL)): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.URL)
+        ),
+    }
+    if mit_schluessel:
+        felder[vol.Required(CONF_SCHLUESSEL)] = _PASSWORT
+    felder[vol.Required(CONF_SSL_PRUEFEN, default=werte.get(CONF_SSL_PRUEFEN, True))] = BooleanSelector()
+    return vol.Schema(felder)
+
+
+class PortainerUpdatesConfigFlow(ConfigFlow, domain=DOMAIN):
+    VERSION = 1
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            url = adresse_normal(user_input[CONF_URL])
+            ssl = bool(user_input.get(CONF_SSL_PRUEFEN, True))
+            fehler = await _pruefen(self.hass, url, user_input[CONF_SCHLUESSEL], ssl)
+            if fehler is None:
+                return self.async_create_entry(
+                    title=NAME,
+                    data={CONF_URL: url, CONF_SCHLUESSEL: user_input[CONF_SCHLUESSEL], CONF_SSL_PRUEFEN: ssl},
+                )
+            errors["base"] = fehler
+        werte = {k: v for k, v in (user_input or {}).items() if k != CONF_SCHLUESSEL}
+        return self.async_show_form(step_id="user", data_schema=_zugang_schema(werte), errors=errors)
+
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        eintrag = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            fehler = await _pruefen(
+                self.hass,
+                eintrag.data[CONF_URL],
+                user_input[CONF_SCHLUESSEL],
+                bool(eintrag.data.get(CONF_SSL_PRUEFEN, True)),
+            )
+            if fehler is None:
+                return self.async_update_reload_and_abort(
+                    eintrag, data_updates={CONF_SCHLUESSEL: user_input[CONF_SCHLUESSEL]}
+                )
+            errors["base"] = fehler
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema({vol.Required(CONF_SCHLUESSEL): _PASSWORT}),
+            description_placeholders={"url": eintrag.data[CONF_URL]},
+            errors=errors,
+        )
+
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        eintrag = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            url = adresse_normal(user_input[CONF_URL])
+            ssl = bool(user_input.get(CONF_SSL_PRUEFEN, True))
+            schluessel = str(user_input.get(CONF_SCHLUESSEL) or "") or eintrag.data[CONF_SCHLUESSEL]
+            fehler = await _pruefen(self.hass, url, schluessel, ssl)
+            if fehler is None:
+                return self.async_update_reload_and_abort(
+                    eintrag, data_updates={CONF_URL: url, CONF_SCHLUESSEL: schluessel, CONF_SSL_PRUEFEN: ssl}
+                )
+            errors["base"] = fehler
+        werte = {**eintrag.data, **{k: v for k, v in (user_input or {}).items() if k != CONF_SCHLUESSEL}}
+        schema = _zugang_schema(werte, mit_schluessel=False).extend({vol.Optional(CONF_SCHLUESSEL): _PASSWORT})
+        return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return PortainerUpdatesOptionsFlow()
+
+
+class PortainerUpdatesOptionsFlow(OptionsFlow):
+    def __init__(self) -> None:
+        self._optionen: dict[str, Any] | None = None
+        self._app_id: str | None = None
+
+    @property
+    def _opt(self) -> dict[str, Any]:
+        if self._optionen is None:
+            self._optionen = dict(self.config_entry.options)
+            self._optionen[OPT_APPS] = {k: dict(v) for k, v in (self._optionen.get(OPT_APPS) or {}).items()}
+        return self._optionen
+
+    def _apps(self) -> dict[str, dict[str, Any]]:
+        kern = getattr(self.config_entry, "runtime_data", None)
+        daten = getattr(kern, "data", None) or {}
+        return daten.get("apps") or {}
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        return self.async_show_menu(step_id="init", menu_options=["allgemein", "app_waehlen", "speichern"])
+
+    async def async_step_speichern(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        return self.async_create_entry(data=self._opt)
+
+    async def async_step_allgemein(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            self._opt[OPT_PORTAINER_MIN] = int(user_input[OPT_PORTAINER_MIN])
+            self._opt[OPT_GITHUB_STD] = int(user_input[OPT_GITHUB_STD])
+            return await self.async_step_init()
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    OPT_PORTAINER_MIN, default=self._opt.get(OPT_PORTAINER_MIN, STANDARD_PORTAINER_MIN)
+                ): NumberSelector(
+                    NumberSelectorConfig(min=5, max=240, step=5, unit_of_measurement="min", mode=NumberSelectorMode.BOX)
+                ),
+                vol.Required(
+                    OPT_GITHUB_STD, default=self._opt.get(OPT_GITHUB_STD, STANDARD_GITHUB_STD)
+                ): NumberSelector(
+                    NumberSelectorConfig(min=1, max=48, step=1, unit_of_measurement="h", mode=NumberSelectorMode.BOX)
+                ),
+            }
+        )
+        return self.async_show_form(step_id="allgemein", data_schema=schema)
+
+    async def async_step_app_waehlen(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        apps = self._apps()
+        if not apps:
+            return self.async_abort(reason="keine_apps")
+        if user_input is not None:
+            self._app_id = user_input["app"]
+            return await self.async_step_app()
+        optionen = [
+            SelectOptionDict(
+                value=app_id,
+                label=f"{app['name']} ({app.get('stack') or app.get('container')})"
+                + (" – ausgeblendet" if app.get("ausgeblendet") else ""),
+            )
+            for app_id, app in sorted(apps.items(), key=lambda e: str(e[1].get("name")).lower())
+        ]
+        schema = vol.Schema(
+            {
+                vol.Required("app"): SelectSelector(
+                    SelectSelectorConfig(options=optionen, mode=SelectSelectorMode.DROPDOWN)
+                )
+            }
+        )
+        return self.async_show_form(step_id="app_waehlen", data_schema=schema)
+
+    async def async_step_app(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        app_id = self._app_id or ""
+        app = self._apps().get(app_id) or {}
+        alt = self._opt[OPT_APPS].get(app_id, {})
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            repo_text = str(user_input.get("repo") or "").strip()
+            repo = repo_normal(repo_text)
+            if repo_text and repo is None:
+                errors["repo"] = "repo_ungueltig"
+            else:
+                neu = {
+                    "name": str(user_input.get("name") or "").strip(),
+                    "repo": repo or "",
+                    "haupt": str(user_input.get("haupt") or ""),
+                    "hinweis": str(user_input.get("hinweis") or "").strip(),
+                    "aus": bool(user_input.get("aus")),
+                }
+                neu = {k: v for k, v in neu.items() if v}
+                if neu:
+                    self._opt[OPT_APPS][app_id] = neu
+                else:
+                    self._opt[OPT_APPS].pop(app_id, None)
+                return await self.async_step_init()
+
+        def vorschlag(wert: Any) -> dict[str, Any]:
+            return {"suggested_value": wert} if wert else {}
+
+        container = [SelectOptionDict(value=n, label=n) for n in app.get("container_namen") or []]
+        felder: dict[Any, Any] = {
+            vol.Optional("name", description=vorschlag(alt.get("name"))): TextSelector(),
+            vol.Optional("repo", description=vorschlag(alt.get("repo"))): TextSelector(),
+        }
+        if len(container) > 1:
+            felder[vol.Optional("haupt", description=vorschlag(alt.get("haupt") or app.get("container")))] = (
+                SelectSelector(SelectSelectorConfig(options=container, mode=SelectSelectorMode.DROPDOWN))
+            )
+        felder[vol.Optional("hinweis", description=vorschlag(alt.get("hinweis")))] = TextSelector(
+            TextSelectorConfig(multiline=True)
+        )
+        felder[vol.Optional("aus", default=bool(alt.get("aus")))] = BooleanSelector()
+        return self.async_show_form(
+            step_id="app",
+            data_schema=vol.Schema(felder),
+            errors=errors,
+            description_placeholders={
+                "app": str(app.get("name") or app_id),
+                "image": str(app.get("image") or "–"),
+                "repo": str(app.get("repo") or "keins gefunden"),
+                "quelle": {
+                    "label": "aus dem Image",
+                    "tabelle": "aus der eingebauten Liste",
+                    "ghcr": "aus der Image-Adresse",
+                    "option": "von dir eingetragen",
+                }.get(str(app.get("repo_quelle")), "–"),
+            },
+        )

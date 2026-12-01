@@ -1,0 +1,119 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "peBs Portainer-Updates",
+        "description": "Portainer tells which version of each app is running. Create the access token in Portainer: click your user (top right) → “My account” → “Access tokens” → “Add access token”, give it a name such as “Home Assistant” and paste the token here. Portainer shows it only once.",
+        "data": {
+          "url": "Portainer address",
+          "api_key": "Access token",
+          "verify_ssl": "Verify certificate"
+        },
+        "data_description": {
+          "url": "For example http://192.168.178.2:9000",
+          "api_key": "Access token from Portainer (usually starts with “ptr_”).",
+          "verify_ssl": "Only relevant for https. Turn off for a self-signed certificate."
+        }
+      },
+      "reauth_confirm": {
+        "title": "New access token for Portainer",
+        "description": "Portainer ({url}) rejects the current access token. Create a new one in Portainer (“My account” → “Access tokens”) and enter it here.",
+        "data": {
+          "api_key": "Access token"
+        }
+      },
+      "reconfigure": {
+        "title": "Change Portainer access",
+        "data": {
+          "url": "Portainer address",
+          "api_key": "New access token",
+          "verify_ssl": "Verify certificate"
+        },
+        "data_description": {
+          "api_key": "Leave empty to keep the current token."
+        }
+      }
+    },
+    "error": {
+      "anmeldung": "Portainer rejects the access token.",
+      "keine_verbindung": "Portainer cannot be reached at this address.",
+      "keine_umgebung": "Portainer has no Docker environment that can be queried."
+    },
+    "abort": {
+      "single_instance_allowed": "Already configured.",
+      "reauth_successful": "The new access token has been saved.",
+      "reconfigure_successful": "Portainer access has been changed."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "peBs Portainer-Updates",
+        "menu_options": {
+          "allgemein": "How often to check",
+          "app_waehlen": "Adjust an app",
+          "speichern": "Save and close"
+        }
+      },
+      "allgemein": {
+        "title": "How often to check",
+        "data": {
+          "portainer_minuten": "Query Portainer every",
+          "github_stunden": "Check GitHub per app every"
+        },
+        "data_description": {
+          "portainer_minuten": "Which apps exist and which version is running.",
+          "github_stunden": "Look for a new version. Without sign-in GitHub allows 60 requests per hour."
+        }
+      },
+      "app_waehlen": {
+        "title": "Adjust an app",
+        "data": {
+          "app": "App"
+        }
+      },
+      "app": {
+        "title": "{app}",
+        "description": "Image: {image}\nGitHub repository: {repo} ({quelle})",
+        "data": {
+          "name": "Display name",
+          "repo": "GitHub repository",
+          "haupt": "Main container",
+          "hinweis": "Own note",
+          "aus": "Hide"
+        },
+        "data_description": {
+          "name": "Leave empty to use the name of the repository or stack.",
+          "repo": "owner/repo or the GitHub address, e.g. Freika/dawarich. Leave empty to detect it automatically.",
+          "haupt": "Its version counts. The other containers of the stack are listed below it.",
+          "hinweis": "Shown in the card for this app, e.g. what to keep in mind when updating.",
+          "aus": "No entity and no card entry for this app."
+        }
+      }
+    },
+    "error": {
+      "repo_ungueltig": "Please enter owner/repo or a GitHub address."
+    },
+    "abort": {
+      "keine_apps": "No apps found yet – can Portainer be reached?"
+    }
+  },
+  "entity": {
+    "update": {
+      "app": {
+        "name": "App update"
+      }
+    }
+  },
+  "exceptions": {
+    "nicht_eingerichtet": {
+      "message": "peBs Portainer-Updates is not set up or not loaded yet."
+    }
+  },
+  "services": {
+    "pruefen": {
+      "name": "Check now",
+      "description": "Queries Portainer and GitHub right away (otherwise every 15 minutes, or every 6 hours per app)."
+    }
+  }
+}

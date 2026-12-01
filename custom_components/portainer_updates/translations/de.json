@@ -1,0 +1,119 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "peBs Portainer-Updates",
+        "description": "Portainer verrät, welche Version jeder App läuft. Den Zugriffsschlüssel legst du in Portainer an: oben rechts auf deinen Benutzer → „My account“ → „Access tokens“ → „Add access token“, Namen wie „Home Assistant“ vergeben und den Schlüssel hier einfügen. Portainer zeigt ihn nur einmal an.",
+        "data": {
+          "url": "Adresse von Portainer",
+          "api_key": "Zugriffsschlüssel",
+          "verify_ssl": "Zertifikat prüfen"
+        },
+        "data_description": {
+          "url": "Zum Beispiel http://192.168.178.2:9000",
+          "api_key": "Access token aus Portainer (beginnt meist mit „ptr_“).",
+          "verify_ssl": "Nur bei https wichtig. Bei einem selbst ausgestellten Zertifikat ausschalten."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Neuer Zugriffsschlüssel für Portainer",
+        "description": "Portainer ({url}) lehnt den bisherigen Zugriffsschlüssel ab. Lege in Portainer einen neuen an („My account“ → „Access tokens“) und trage ihn hier ein.",
+        "data": {
+          "api_key": "Zugriffsschlüssel"
+        }
+      },
+      "reconfigure": {
+        "title": "Zugang zu Portainer ändern",
+        "data": {
+          "url": "Adresse von Portainer",
+          "api_key": "Neuer Zugriffsschlüssel",
+          "verify_ssl": "Zertifikat prüfen"
+        },
+        "data_description": {
+          "api_key": "Leer lassen, um den bisherigen Schlüssel zu behalten."
+        }
+      }
+    },
+    "error": {
+      "anmeldung": "Portainer lehnt den Zugriffsschlüssel ab.",
+      "keine_verbindung": "Portainer ist unter dieser Adresse nicht erreichbar.",
+      "keine_umgebung": "In Portainer gibt es keine Docker-Umgebung, die sich abfragen lässt."
+    },
+    "abort": {
+      "single_instance_allowed": "Schon eingerichtet.",
+      "reauth_successful": "Der neue Zugriffsschlüssel ist gespeichert.",
+      "reconfigure_successful": "Der Zugang zu Portainer ist geändert."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "peBs Portainer-Updates",
+        "menu_options": {
+          "allgemein": "Wie oft nachsehen",
+          "app_waehlen": "App anpassen",
+          "speichern": "Speichern und schließen"
+        }
+      },
+      "allgemein": {
+        "title": "Wie oft nachsehen",
+        "data": {
+          "portainer_minuten": "Portainer abfragen alle",
+          "github_stunden": "Je App bei GitHub nachsehen alle"
+        },
+        "data_description": {
+          "portainer_minuten": "Welche Apps es gibt und welche Version läuft.",
+          "github_stunden": "Nach einer neuen Version suchen. Ohne Anmeldung erlaubt GitHub 60 Abfragen je Stunde."
+        }
+      },
+      "app_waehlen": {
+        "title": "App anpassen",
+        "data": {
+          "app": "App"
+        }
+      },
+      "app": {
+        "title": "{app}",
+        "description": "Image: {image}\nGitHub-Repo: {repo} ({quelle})",
+        "data": {
+          "name": "Anzeigename",
+          "repo": "GitHub-Repo",
+          "haupt": "Haupt-Container",
+          "hinweis": "Eigener Hinweis",
+          "aus": "Ausblenden"
+        },
+        "data_description": {
+          "name": "Leer lassen für den Namen aus dem Repo bzw. Stack.",
+          "repo": "Besitzer/Repo oder die GitHub-Adresse, z. B. Freika/dawarich. Leer lassen, um es automatisch zu ermitteln.",
+          "haupt": "Dessen Version zählt. Die übrigen Container des Stacks stehen als Begleiter darunter.",
+          "hinweis": "Steht in der Karte bei dieser App, z. B. was du beim Update beachten musst.",
+          "aus": "Keine Entität und kein Eintrag in der Karte für diese App."
+        }
+      }
+    },
+    "error": {
+      "repo_ungueltig": "Bitte als Besitzer/Repo oder GitHub-Adresse angeben."
+    },
+    "abort": {
+      "keine_apps": "Noch keine Apps gefunden – ist Portainer erreichbar?"
+    }
+  },
+  "entity": {
+    "update": {
+      "app": {
+        "name": "App-Update"
+      }
+    }
+  },
+  "exceptions": {
+    "nicht_eingerichtet": {
+      "message": "peBs Portainer-Updates ist nicht eingerichtet oder noch nicht geladen."
+    }
+  },
+  "services": {
+    "pruefen": {
+      "name": "Jetzt prüfen",
+      "description": "Fragt Portainer und GitHub sofort nach (sonst alle 15 Minuten bzw. je App alle 6 Stunden)."
+    }
+  }
+}

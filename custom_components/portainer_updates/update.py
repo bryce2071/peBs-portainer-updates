@@ -1,0 +1,147 @@
+"""Je App eine Update-Entität: installierte Version (Portainer) und neueste Version (GitHub).
+
+Home Assistant zeigt sie unter Einstellungen → Updates – mit Release-Notes und „Überspringen“.
+Neue Stacks in Portainer bekommen automatisch eine Entität; verschwundene oder ausgeblendete Apps werden samt Gerät
+entfernt, sobald alle Umgebungen von Portainer geantwortet haben.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.components.update import UpdateEntity, UpdateEntityFeature
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+
+from .const import DOMAIN, MARKER
+from .kern import PortainerUpdatesKern
+
+# Attribute, die nur die Karte braucht – nicht in der Datenbank speichern
+_NICHT_SPEICHERN = frozenset({"anleitung", "hinweise", "weitere", "eigener_hinweis", "tipp", "container_namen"})
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
+    kern: PortainerUpdatesKern = entry.runtime_data
+    bekannt: set[str] = set()
+
+    @callback
+    def _abgleichen() -> None:
+        apps = (kern.data or {}).get("apps") or {}
+        aktiv = {app_id for app_id, app in apps.items() if not app.get("ausgeblendet")}
+        neue = [AppUpdate(kern, app_id) for app_id in sorted(aktiv - bekannt)]
+        bekannt.update(aktiv)
+        if neue:
+            async_add_entities(neue)
+        if kern.last_update_success and (kern.data or {}).get("vollstaendig"):
+            for app_id in _aufraeumen(hass, entry, aktiv):
+                bekannt.discard(app_id)
+
+    _abgleichen()
+    entry.async_on_unload(kern.async_add_listener(_abgleichen))
+
+
+def _aufraeumen(hass: HomeAssistant, entry: ConfigEntry, aktiv: set[str]) -> set[str]:
+    """Geräte von Apps entfernen, die es in Portainer nicht mehr gibt oder die ausgeblendet sind."""
+    registry = dr.async_get(hass)
+    entfernt: set[str] = set()
+    for geraet in dr.async_entries_for_config_entry(registry, entry.entry_id):
+        app_ids = {kennung for domain, kennung in geraet.identifiers if domain == DOMAIN}
+        if app_ids and not app_ids & aktiv:
+            registry.async_update_device(geraet.id, remove_config_entry_id=entry.entry_id)
+            entfernt |= app_ids
+    return entfernt
+
+
+class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
+    _attr_has_entity_name = True
+    _attr_translation_key = "app"
+    _attr_supported_features = UpdateEntityFeature.RELEASE_NOTES
+    _unrecorded_attributes = _NICHT_SPEICHERN
+
+    def __init__(self, kern: PortainerUpdatesKern, app_id: str) -> None:
+        super().__init__(kern)
+        self._app_id = app_id
+        app = self._app or {}
+        self._attr_unique_id = f"{kern.config_entry.entry_id}_{app_id}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, app_id)},
+            name=app.get("name") or app_id,
+            manufacturer="Portainer",
+            model=app.get("image_name"),
+            entry_type=DeviceEntryType.SERVICE,
+            configuration_url=app.get("portainer_url"),
+        )
+
+    @property
+    def _app(self) -> dict[str, Any] | None:
+        return ((self.coordinator.data or {}).get("apps") or {}).get(self._app_id)
+
+    @property
+    def available(self) -> bool:
+        app = self._app
+        return super().available and app is not None and not app.get("ausgeblendet")
+
+    @property
+    def installed_version(self) -> str | None:
+        return (self._app or {}).get("installiert")
+
+    @property
+    def latest_version(self) -> str | None:
+        return (self._app or {}).get("neueste")
+
+    @property
+    def release_url(self) -> str | None:
+        return (self._app or {}).get("release_url")
+
+    @property
+    def release_summary(self) -> str | None:
+        name = (self._app or {}).get("release_name")
+        return str(name)[:255] if name else None
+
+    @property
+    def title(self) -> str | None:
+        return (self._app or {}).get("name")
+
+    @property
+    def entity_picture(self) -> str | None:
+        """Bild des GitHub-Kontos der App (bei Paperless-ngx, Mealie … deren Logo)."""
+        repo = (self._app or {}).get("repo")
+        return f"https://github.com/{repo.split('/', 1)[0]}.png?size=96" if repo else None
+
+    async def async_release_notes(self) -> str | None:
+        return self.coordinator.release_notizen(self._app_id)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        app = self._app or {}
+        return {
+            MARKER: True,
+            "app_id": self._app_id,
+            "art": app.get("art"),
+            "stack": app.get("stack"),
+            "umgebung": app.get("umgebung"),
+            "container": app.get("container"),
+            "container_namen": app.get("container_namen"),
+            "zustand": app.get("zustand"),
+            "image": app.get("image"),
+            "tag": app.get("tag"),
+            "feste_version": app.get("fest"),
+            "installiert_aus": app.get("installiert_quelle"),
+            "repo": app.get("repo"),
+            "repo_aus": app.get("repo_quelle"),
+            "neuestes_tag": app.get("neuestes_tag"),
+            "neues_image": app.get("neues_image"),
+            "veroeffentlicht": app.get("veroeffentlicht"),
+            "update_verfuegbar": app.get("update"),
+            "portainer_url": app.get("portainer_url"),
+            "weitere": app.get("weitere"),
+            "hinweise": app.get("hinweise"),
+            "anleitung": app.get("anleitung"),
+            "tipp": app.get("tipp"),
+            "eigener_hinweis": app.get("hinweis"),
+            "geprueft": (self.coordinator.data or {}).get("geprueft"),
+        }

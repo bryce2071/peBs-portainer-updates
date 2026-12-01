@@ -1,0 +1,36 @@
+"""Konstanten von peBs Portainer-Updates."""
+
+from __future__ import annotations
+
+DOMAIN = "portainer_updates"
+NAME = "peBs Portainer-Updates"
+VERSION = "1.0.0"
+
+# Einrichtung (data)
+CONF_URL = "url"
+CONF_SCHLUESSEL = "api_key"
+CONF_SSL_PRUEFEN = "verify_ssl"
+STANDARD_URL = "http://192.168.178.2:9000"
+
+# Optionen
+OPT_PORTAINER_MIN = "portainer_minuten"  # so oft Portainer fragen
+OPT_GITHUB_STD = "github_stunden"  # so oft je App bei GitHub nach einer neuen Version fragen
+OPT_APPS = "apps"  # je App-ID: {"name", "repo", "haupt", "aus", "hinweis"}
+STANDARD_PORTAINER_MIN = 15
+STANDARD_GITHUB_STD = 6
+
+# Abfragen
+ZEITLIMIT_S = 20
+GITHUB_API = "https://api.github.com"
+USER_AGENT = f"peBs-Portainer-Updates/{VERSION}"
+
+# Kennzeichen an den Update-Entitäten, an dem die Karte sie findet
+MARKER = "portainer_updates"
+
+# Karte (wird auf allen Dashboards automatisch geladen)
+STATIC_URL = "/portainer_updates_dateien"
+KARTE_DATEI = "portainer-updates-karte.js"
+KARTE_URL = f"{STATIC_URL}/{KARTE_DATEI}?v={VERSION}"
+
+# Dienste
+DIENST_PRUEFEN = "pruefen"
