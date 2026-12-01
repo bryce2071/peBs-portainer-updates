@@ -8,6 +8,7 @@
   die neueste Hauptversion auf Docker Hub (alle 24 Stunden).
 - Installieren (Dienst ``portainer_updates.installieren`` bzw. Update-Dialog): siehe installation.py; immer nur ein
   Update gleichzeitig, der Fortschritt steht in ``laeufe`` und damit in den Attributen der Update-Entität.
+  Während Portainer sich selbst aktualisiert, ruht der Abgleich (sonst wären alle Apps kurz „nicht verfügbar“).
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from . import logik
-from .installation import Installation
+from .installation import Installation, PortainerInstallation
 from .api import DockerHubApi, DsmApi, GitHubApi, PortainerAnmeldungFehler, PortainerApi, PortainerFehler
 from .const import (
     CONF_DSM_BENUTZER,
@@ -80,6 +81,7 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         self._hub: dict[str, dict[str, Any]] = {}  # je Image-Repository: wert, geholt
         self.laeufe: dict[str, dict[str, Any]] = {}  # je App: Fortschritt bzw. Ergebnis des letzten Updates
         self._installation: asyncio.Task[Any] | None = None
+        self.schlafen = asyncio.sleep  # Pausen zwischen den Prüfungen während eines Updates (in Tests austauschbar)
         self.start_optionen = deepcopy(dict(entry.options))
 
     # ---------- DSM ----------
@@ -111,6 +113,8 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         await self.async_refresh()
 
     async def _async_update_data(self) -> dict[str, Any]:
+        if self._portainer_aktualisiert_sich and self.data is not None:
+            return self.data
         try:
             umgebungen = await self.portainer.umgebungen()
         except PortainerAnmeldungFehler as err:
@@ -237,7 +241,13 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
 
     @property
     def installation_laeuft(self) -> bool:
-        return self._installation is not None and not self._installation.done()
+        return bool(self._laufende_apps())
+
+    @property
+    def _portainer_aktualisiert_sich(self) -> bool:
+        return any(
+            lauf.get("status") == "laeuft" and lauf.get("aktion") == "portainer" for lauf in self.laeufe.values()
+        )
 
     def _laufende_apps(self) -> set[str]:
         return {app_id for app_id, lauf in self.laeufe.items() if lauf.get("status") == "laeuft"}
@@ -274,19 +284,33 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
                 "Die Release-Notes nennen Anforderungen an Datenbank oder Begleiter – bitte in der Karte prüfen "
                 "und bestätigen."
             )
-        braucht_snapshot = snapshot and app.get("install_aktion") == "update"
+        braucht_snapshot = snapshot and app.get("install_aktion") in ("update", "portainer")
         if braucht_snapshot and not self.dsm_bereit:
             raise HomeAssistantError(
                 "Für den Snapshot fehlt der Zugang zur DSM (Optionen der Integration) – oder ohne Snapshot starten."
             )
-        installation = Installation(
-            app=dict(app),
-            portainer=self.portainer,
-            dsm=self._dsm() if braucht_snapshot else None,
-            snapshot=braucht_snapshot,
-            melden=self.async_update_listeners,
-            jetzt=dt_util.utcnow,
-        )
+        installation: Installation | PortainerInstallation
+        if app.get("install_aktion") == "portainer":
+            installation = PortainerInstallation(
+                app=dict(app),
+                portainer=self.portainer,
+                hub=self.hub,
+                dsm=self._dsm() if braucht_snapshot else None,
+                snapshot=braucht_snapshot,
+                melden=self.async_update_listeners,
+                jetzt=dt_util.utcnow,
+                schlafen=self.schlafen,
+            )
+        else:
+            installation = Installation(
+                app=dict(app),
+                portainer=self.portainer,
+                dsm=self._dsm() if braucht_snapshot else None,
+                snapshot=braucht_snapshot,
+                melden=self.async_update_listeners,
+                jetzt=dt_util.utcnow,
+                schlafen=self.schlafen,
+            )
         self.laeufe[app_id] = installation.lauf
         self.async_update_listeners()
         self._installation = self.hass.async_create_background_task(
@@ -295,7 +319,7 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         if warten:
             await self._installation
 
-    async def _installation_ausfuehren(self, installation: Installation) -> None:
+    async def _installation_ausfuehren(self, installation: Installation | PortainerInstallation) -> None:
         lauf = await installation.ausfuehren()
         if lauf.get("status") == "fehler":
             _LOGGER.warning("Update von %s abgebrochen: %s", lauf.get("name"), lauf.get("meldung"))

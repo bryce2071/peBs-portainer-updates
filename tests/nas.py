@@ -40,7 +40,7 @@ def nas_container() -> list[dict[str, Any]]:
         container("dawarich_app", "freikin/dawarich:1.23.0", "dawarich", "dawarich_app"),
         container("dawarich_db", "postgis/postgis:17-3.5-alpine", "dawarich", "dawarich_db"),
         container("eigenbau", "registry.local:5000/ich/werkzeug:2.0.0", "eigenbau", "eigenbau"),
-        container("portainer", "portainer/portainer-ce"),
+        container("portainer", "portainer/portainer-ce", **{"io.portainer.server": "true"}),
     ]
 
 
@@ -73,7 +73,7 @@ class Nas:
         for repo in ("paperless-ngx/paperless-ngx", "mealie-recipes/mealie", "Freika/dawarich", "portainer/portainer"):
             a[f"/repos/{repo}/releases/latest"] = self._github(repo)
             a[f"/repos/{repo}/releases?per_page=50"] = self._github_liste(repo)
-        for repo in ("library/postgres", "postgis/postgis"):
+        for repo in ("library/postgres", "postgis/postgis", "portainer/portainer-updater"):
             a[f"/v2/repositories/{repo}/tags"] = self._hub(repo)
 
     def _portainer(self, kopf: dict[str, str], daten: Any) -> Antwort:

@@ -20,7 +20,7 @@
 (() => {
   const TAG = "portainer-updates-karte";
   const EDITOR_TAG = "portainer-updates-karte-editor";
-  const VERSION = "1.1.0";
+  const VERSION = "1.2.0";
   if (customElements.get(TAG)) return;
 
   const MARKER = "portainer_updates";
@@ -580,11 +580,22 @@
 
     _laufAktualisieren(box, lauf) {
       const fest = lauf.aktion === "festschreiben";
+      const selbst = lauf.aktion === "portainer";
       const status = lauf.status || "laeuft";
       box.className = `lauf ${status}`;
       let titel;
-      if (status === "laeuft") titel = fest ? `Feste Version ${lauf.ziel} wird eingetragen …` : `Update auf ${lauf.ziel} läuft …`;
-      else if (status === "fertig") titel = fest ? `Feste Version ${lauf.ziel} eingetragen` : `Update auf ${lauf.ziel} fertig`;
+      if (status === "laeuft")
+        titel = fest
+          ? `Feste Version ${lauf.ziel} wird eingetragen …`
+          : selbst
+            ? `Portainer-Update auf ${lauf.ziel} läuft …`
+            : `Update auf ${lauf.ziel} läuft …`;
+      else if (status === "fertig")
+        titel = fest
+          ? `Feste Version ${lauf.ziel} eingetragen`
+          : selbst
+            ? `Portainer läuft mit ${lauf.ziel}`
+            : `Update auf ${lauf.ziel} fertig`;
       else titel = fest ? "Feste Version eintragen abgebrochen" : `Update auf ${lauf.ziel} abgebrochen`;
       box._titel.textContent = titel;
       box._icon.setAttribute(
@@ -877,6 +888,18 @@
             )
           )
         );
+      } else if (a.install_aktion === "portainer") {
+        box.append(
+          el("div", { class: "titel", text: `Portainer auf ${a.install_ziel} aktualisieren?` }),
+          el(
+            "div",
+            {},
+            mitCode(
+              `Ablauf: das neue Image und Portainers offiziellen Updater laden → Snapshot → der Updater baut den Portainer-Container mit denselben Einstellungen neu auf (bei einem Fehler startet er wieder die alte Version) → warten, bis Portainer mit der neuen Version antwortet. Portainer ist dabei etwa eine Minute nicht erreichbar, deine Apps laufen weiter. Danach läuft Portainer fest mit ${a.install_image}.`,
+              [a.install_image]
+            )
+          )
+        );
       } else {
         box.append(
           el("div", { class: "titel", text: `Update auf ${a.install_ziel} starten?` }),
@@ -963,7 +986,7 @@
         await this._hass.callService(DIENST_INSTALLIEREN[0], DIENST_INSTALLIEREN[1], {
           entity_id: st.entity_id,
           version: a.install_ziel,
-          snapshot: a.install_aktion === "update" && !!z.snapshot && !!a.snapshot_bereit,
+          snapshot: a.install_aktion !== "festschreiben" && !!z.snapshot && !!a.snapshot_bereit,
           bestaetigt: true,
         });
         this._bestaetigen.delete(st.entity_id);

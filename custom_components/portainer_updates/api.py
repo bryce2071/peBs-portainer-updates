@@ -193,6 +193,47 @@ class PortainerApi:
             if isinstance(eintrag, dict) and eintrag.get("error"):
                 raise PortainerFehler(str(eintrag.get("error"))[:200])
 
+    # ---------- Container (für Portainers eigenen Updater) ----------
+
+    def _docker(self, umgebung_id: Any, pfad: str) -> str:
+        return f"/api/endpoints/{umgebung_id}/docker{pfad}"
+
+    async def container_details(self, umgebung_id: Any, container_id: str) -> dict[str, Any] | None:
+        """docker inspect – None, wenn es den Container nicht (mehr) gibt."""
+        try:
+            daten = await self._senden("GET", self._docker(umgebung_id, f"/containers/{container_id}/json"))
+        except PortainerAnmeldungFehler:
+            raise
+        except PortainerFehler as err:
+            if str(err).startswith("HTTP 404"):
+                return None
+            raise
+        return daten if isinstance(daten, dict) else None
+
+    async def container_anlegen(self, umgebung_id: Any, name: str, konfig: dict[str, Any]) -> str:
+        daten = await self._senden(
+            "POST", self._docker(umgebung_id, "/containers/create"), {"name": name}, konfig, zeitlimit=60
+        )
+        if not isinstance(daten, dict) or not daten.get("Id"):
+            raise PortainerFehler("Container wurde nicht angelegt")
+        return str(daten["Id"])
+
+    async def container_starten(self, umgebung_id: Any, container_id: str) -> None:
+        await self._senden("POST", self._docker(umgebung_id, f"/containers/{container_id}/start"), zeitlimit=60)
+
+    async def container_entfernen(self, umgebung_id: Any, container_id: str) -> None:
+        await self._senden(
+            "DELETE", self._docker(umgebung_id, f"/containers/{container_id}"), {"force": "1"}, zeitlimit=60
+        )
+
+    async def container_logs(self, umgebung_id: Any, container_id: str, zeilen: int = 50) -> str:
+        """Protokoll eines Containers mit TTY (ohne TTY mischt Docker Steuerbytes in den Text)."""
+        params = {"stdout": "1", "stderr": "1", "tail": str(zeilen)}
+        return str(
+            await self._senden("GET", self._docker(umgebung_id, f"/containers/{container_id}/logs"), params, text=True)
+            or ""
+        )
+
     async def stack_container(self, umgebung_id: Any, projekt: str) -> list[dict[str, Any]]:
         filter_ = json.dumps({"label": [f"com.docker.compose.project={projekt}"]})
         daten = await self._senden(
@@ -382,8 +423,8 @@ class DockerHubApi:
     def __init__(self, sitzung: aiohttp.ClientSession) -> None:
         self._sitzung = sitzung
 
-    async def hauptversion(self, repository: str) -> int | None:
-        """Höchste Hauptversion eines Images auf Docker Hub ('library/postgres' → 18); Fehler → None."""
+    async def tags(self, repository: str) -> list[str] | None:
+        """Die zuletzt aktualisierten Tags eines Images auf Docker Hub; Fehler → None."""
         try:
             async with self._sitzung.get(
                 f"https://hub.docker.com/v2/repositories/{repository}/tags",
@@ -396,8 +437,13 @@ class DockerHubApi:
                 daten = await antwort.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError):
             return None
-        namen = [t.get("name") for t in (daten or {}).get("results") or [] if isinstance(t, dict)]
-        return logik.hoechste_hauptversion(namen)
+        if not isinstance(daten, dict):
+            return None
+        return [str(t["name"]) for t in daten.get("results") or [] if isinstance(t, dict) and t.get("name")]
+
+    async def hauptversion(self, repository: str) -> int | None:
+        """Höchste Hauptversion eines Images auf Docker Hub ('library/postgres' → 18); Fehler → None."""
+        return logik.hoechste_hauptversion(await self.tags(repository))
 
 
 @dataclass

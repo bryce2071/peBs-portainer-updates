@@ -14,8 +14,9 @@ Hauptversionen der Begleiter-Container.
 *English: Shows for every app in Portainer which version is running and whether GitHub has a newer stable
 release – as update entities (with release notes and skip) and in a card with one collapsible section per app,
 expanded only when an update is available. Updates can be installed from Home Assistant (pull, stop, Synology
-snapshot, change the image line, redeploy, wait) with a progress display; release notes of all intermediate versions
-are scanned for database/companion requirements. New Portainer stacks appear automatically. German user interface.*
+snapshot, change the image line, redeploy, wait) with a progress display; Portainer itself is updated through
+Portainer's official updater container. Release notes of all intermediate versions are scanned for
+database/companion requirements. New Portainer stacks appear automatically. German user interface.*
 
 ## Voraussetzungen
 
@@ -61,7 +62,8 @@ are scanned for database/companion requirements. New Portainer stacks appear aut
 
 ## Update aus Home Assistant
 
-Geht für Apps aus einem **in Portainer angelegten Compose-Stack** (nicht aus Git, nicht Portainer selbst):
+Geht für Apps aus einem **in Portainer angelegten Compose-Stack** (nicht aus Git) – und für Portainer selbst (siehe
+unten):
 
 1. **Vorab prüfen** – Stack lesen, die Image-Zeile muss genau so in der Stack-Datei stehen, Anmeldung an der DSM.
 2. **Neues Image laden** – die App läuft dabei noch. Schlägt das fehl, bleibt alles, wie es ist.
@@ -77,6 +79,25 @@ Rückweg (alte Image-Zeile, Name des Snapshots). Es läuft immer nur ein Update 
 
 Läuft eine App mit `:latest`, trägt **„Feste Version eintragen“** genau die laufende Version fest ein – ohne
 Stoppen und Snapshot, weil sich die Version nicht ändert. Danach lassen sich Updates gezielt einspielen.
+
+### Portainer selbst
+
+Portainer kann sich nicht über die eigene Schnittstelle neu erstellen – der Befehl würde mitten im Ablauf abreißen.
+Das übernimmt **Portainers offizieller Updater** (`portainer/portainer-updater`, derselbe Mechanismus wie Portainers
+eingebaute Updates), den die Integration als kurzlebigen Hilfs-Container startet:
+
+1. **Vorab prüfen** – laufende Version, den Portainer-Container (Kennzeichen `io.portainer.server`), die passende
+   Version des Updaters auf Docker Hub (genau die Zielversion, sonst die höchste darunter – nie `latest`, das ist
+   veraltet), Anmeldung an der DSM.
+2. **Neue Images laden** – Portainer und Updater; Portainer läuft dabei noch.
+3. **Snapshot** des Ordners mit Portainers Daten (meist `docker`), wahlweise.
+4. **Portainer-Updater starten** – er übernimmt alle Einstellungen des Containers (Ports, Ordner, Netzwerke,
+   Neustart-Regel), startet die neue Version und erst danach entfernt er den alten Container. Läuft die neue Version
+   nicht an, startet er wieder die alte.
+5. **Warten**, bis Portainer mit der neuen Version antwortet (der Abgleich der Apps ruht so lange).
+6. **Aufräumen** – den Hilfs-Container entfernen, sobald der Updater fertig ist.
+
+Danach läuft Portainer mit fester Version (z. B. `portainer/portainer-ce:2.45.4`).
 
 Aus **Einstellungen → Updates** geht es auch („Sicherung erstellen“ = Snapshot). Eine neue Hauptversion oder
 Anforderungen an Begleiter müssen aber in der Karte bestätigt werden.
@@ -97,7 +118,7 @@ z. B. `update.paperless_ngx_app_update`:
 - Installieren mit Fortschritt (`in_progress`, `update_percentage`), Sicherung = Snapshot.
 - Attribute für die Karte: `image`, `neues_image`, `stack`, `container`, `repo`, `veroeffentlicht`, `weitere`
   (Begleiter samt Hauptversionen), `hinweise`, `anleitung`, `tipp`, `eigener_hinweis`, `portainer_url`, `geprueft`,
-  `installierbar`, `install_aktion` (`update` oder `festschreiben`), `install_ziel`, `install_image`,
+  `installierbar`, `install_aktion` (`update`, `festschreiben` oder `portainer`), `install_ziel`, `install_image`,
   `install_grund`, `abhaengigkeiten`, `hauptversionssprung`, `zwischenversionen`, `lauf` (Fortschritt bzw. Ergebnis).
 
 Dienste:

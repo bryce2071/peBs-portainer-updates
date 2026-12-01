@@ -133,7 +133,7 @@ class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
         """Installieren nur, wenn es ein Update gibt und die App ein Portainer-Stack ist; Sicherung = Snapshot."""
         app = self._app or {}
         merkmale = UpdateEntityFeature.RELEASE_NOTES
-        if (app.get("installierbar") and app.get("install_aktion") == "update") or self.in_progress:
+        if (app.get("installierbar") and app.get("install_aktion") in ("update", "portainer")) or self.in_progress:
             merkmale |= UpdateEntityFeature.INSTALL | UpdateEntityFeature.PROGRESS
             if app.get("snapshot_bereit"):
                 merkmale |= UpdateEntityFeature.BACKUP
@@ -152,7 +152,7 @@ class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         """Aus Einstellungen → Updates: startet das Update im Hintergrund (Fortschritt über in_progress)."""
         app = self._app or {}
-        if app.get("install_aktion") != "update":
+        if app.get("install_aktion") not in ("update", "portainer"):
             raise HomeAssistantError(app.get("install_grund") or "Für diese App gibt es kein Update zum Installieren.")
         await self.coordinator.async_installieren(self._app_id, version=version, snapshot=backup, warten=False)
 

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from functools import cmp_to_key
+import json
 import re
 from typing import Any
 
@@ -85,8 +86,8 @@ TAG_STIL = {"paperless-ngx/paperless-ngx": "ohne_v"}
 APP_TIPPS = {
     "paperless-ngx/paperless-ngx": "Das Image-Tag steht ohne „v“, also z. B. 3.5.2 statt v3.5.2.",
     "portainer/portainer": (
-        "Portainer kann sich nicht selbst aktualisieren: Image im Container Manager der Synology ziehen und "
-        "den Container dort neu erstellen."
+        "„Update starten“ nutzt Portainers offiziellen Updater (portainer/portainer-updater): er übernimmt alle "
+        "Einstellungen des Containers und startet bei einem Fehler wieder die alte Version."
     ),
 }
 
@@ -612,6 +613,15 @@ def hinweise(app: dict[str, Any]) -> list[str]:
                 f"Die Datenbank {c['name']} ({c['image']}) läuft ohne feste Version – trage mindestens die "
                 "Hauptversion ein (z. B. postgres:16), sonst kann ein Re-pull sie unbrauchbar machen."
             )
+    if (
+        image_zerlegen(app.get("image")).get("repository") in PORTAINER_IMAGES
+        and app.get("update")
+        and "STS" in str(app.get("release_name") or "")
+    ):
+        liste.append(
+            f"{app.get('neueste')} ist eine STS-Version mit kurzem Support (bis zur nächsten Version) – "
+            "wer Ruhe will, bleibt bei den LTS-Versionen."
+        )
     if app.get("zustand") == "gestoppt":
         was = f"Der Stack {app['stack']}" if app.get("stack") else f"Der Container {app.get('container')}"
         liste.append(f"{was} ist gestoppt.")
@@ -622,6 +632,15 @@ def hinweise(app: dict[str, Any]) -> list[str]:
 
 def anleitung(app: dict[str, Any]) -> list[str]:
     """Die Update-Schritte – bei einem Update mit der konkreten neuen Image-Zeile."""
+    if image_zerlegen(app.get("image")).get("repository") in PORTAINER_IMAGES:
+        ziel = f" (neues Image: {app['neues_image']})" if app.get("update") and app.get("neues_image") else ""
+        return [
+            "Die Release-Notes der neuen Version lesen, vor allem die „Breaking Changes“.",
+            "Einen Snapshot vom docker-Ordner machen (Snapshot Replication).",
+            f"Im Container Manager unter „Image“ bei Portainer auf „Update verfügbar“ → „Aktualisieren“{ziel} – "
+            "oder hier „Update starten“, dann erledigt das Portainers eigener Updater.",
+            "Portainer ist dabei etwa eine Minute nicht erreichbar, die Apps laufen weiter.",
+        ]
     if app.get("art") == "stack":
         stoppen = "Den Stack in Portainer stoppen und einen Snapshot vom docker-Ordner machen (Snapshot Replication)."
         ort = "Im Stack-Editor"
@@ -831,8 +850,17 @@ def install_planen(app: dict[str, Any], snapshot_bereit: bool) -> None:
         snapshot_bereit=snapshot_bereit,
     )
     if image_zerlegen(app.get("image")).get("repository") in PORTAINER_IMAGES:
-        if app.get("update") or app.get("beweglich"):
-            app["install_grund"] = "Portainer kann sich nicht selbst aktualisieren – das geht im Container Manager."
+        # Portainer kann sich nicht über die eigene Schnittstelle neu erstellen – das übernimmt Portainers
+        # offizieller Updater als Hilfs-Container (siehe installation.PortainerInstallation)
+        if app.get("update") and app.get("neues_image") and app.get("installiert"):
+            app.update(
+                installierbar=True,
+                install_aktion="portainer",
+                install_ziel=app["neueste"],
+                install_image=app["neues_image"],
+            )
+        elif app.get("update"):
+            app["install_grund"] = "Die laufende Version von Portainer ist unbekannt."
         return
     if app.get("art") != "stack" or app.get("stack_id") is None:
         if app.get("update") or app.get("beweglich"):
@@ -914,3 +942,71 @@ def container_bereit(container: list[dict[str, Any]], haupt: str | None = None) 
         if "health: starting" in status or "unhealthy" in status:
             return "wartet", f"Container {name}: {status}"
     return "bereit", None
+
+
+# ---------------------------------------------------------------- Portainer selbst aktualisieren
+
+PORTAINER_SERVER_LABEL = "io.portainer.server"
+UPDATER_REPOSITORY = "portainer/portainer-updater"
+
+
+def portainer_server(container: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str | None]:
+    """Der laufende Portainer-Container – so, wie ihn Portainers Updater sucht (Kennzeichen io.portainer.server).
+
+    Ohne genau einen solchen Container bricht das Update ab: der Updater würde sonst nach dem Image-Namen suchen
+    und könnte dabei den falschen Container erwischen.
+    """
+    treffer = [
+        c
+        for c in container
+        if c.get("State") == "running"
+        and str((c.get("Labels") or {}).get(PORTAINER_SERVER_LABEL, "")).lower() == "true"
+    ]
+    if not treffer:
+        return None, "Kein laufender Portainer-Container mit dem Kennzeichen io.portainer.server gefunden."
+    if len(treffer) > 1:
+        return None, "Mehrere Portainer-Container gefunden – der Updater wüsste nicht, welchen er nehmen soll."
+    image = str(treffer[0].get("Image") or "")
+    if image_zerlegen(image).get("repository") not in PORTAINER_IMAGES and not image.startswith("sha256:"):
+        return None, f"Der Portainer-Container läuft mit einem unbekannten Image ({image})."
+    return treffer[0], None
+
+
+def docker_socket(server: dict[str, Any]) -> str:
+    """Docker-Socket des Hosts – wie ihn der Portainer-Container einbindet (Standard /var/run/docker.sock)."""
+    for mount in server.get("Mounts") or []:
+        if mount.get("Destination") == "/var/run/docker.sock" and mount.get("Source"):
+            return str(mount["Source"])
+    return "/var/run/docker.sock"
+
+
+def updater_tag(tags: Any, ziel: Any) -> str | None:
+    """Passende Version des Updaters: genau die Zielversion, sonst die höchste darunter (nie „latest“ – das ist alt)."""
+    kandidaten = [
+        t for t in (tags or []) if isinstance(t, str) and re.fullmatch(r"\d+\.\d+\.\d+", t) and not ist_neuer(t, ziel)
+    ]
+    if not kandidaten:
+        return None
+    return sorted(kandidaten, key=cmp_to_key(_versionen_vergleichen))[-1]
+
+
+def updater_meldung(logs: Any) -> str | None:
+    """Letzte Fehlermeldung aus dem Protokoll des Updaters (JSON-Zeilen), sonst die letzte Zeile."""
+    letzte = None
+    for zeile in str(logs or "").replace("\r", "").splitlines():
+        zeile = zeile.strip()
+        if not zeile:
+            continue
+        try:
+            eintrag = json.loads(zeile)
+        except ValueError:
+            letzte = zeile
+            continue
+        if not isinstance(eintrag, dict):
+            continue
+        text = str(eintrag.get("message") or "")
+        if eintrag.get("error"):
+            text = f"{text} ({eintrag['error']})" if text else str(eintrag["error"])
+        if text and (eintrag.get("level") in ("error", "fatal") or letzte is None):
+            letzte = text
+    return letzte[:300] if letzte else None

@@ -294,7 +294,10 @@ async def test_installieren_pruefungen() -> None:
 
     with pytest.raises(HomeAssistantError, match="nicht"):
         await kern.async_installieren("2_gibtsnicht")
-    with pytest.raises(HomeAssistantError, match="Portainer kann sich nicht selbst aktualisieren"):
+    # Portainer selbst: über Portainers eigenen Updater
+    portainer = kern.data["apps"]["2_portainer"]
+    assert portainer["install_aktion"] == "portainer" and portainer["install_image"] == "portainer/portainer-ce:2.45.4"
+    with pytest.raises(HomeAssistantError, match="Zugang zur DSM"):
         await kern.async_installieren("2_portainer")
     with pytest.raises(HomeAssistantError, match="Nur Stacks"):
         await kern.async_installieren("2_mealie")  # Stack nicht in Portainer angelegt
@@ -394,3 +397,73 @@ async def test_nur_ein_update_gleichzeitig_und_ha_dialog() -> None:
     kern.data["apps"]["2_paperlessngx"]["hauptversionssprung"] = True
     with pytest.raises(HomeAssistantError, match="in der Karte prüfen und bestätigen"):
         await paperless.async_install(None, backup=False)
+
+
+class SelbstPortainer:
+    """Echte (nachgebaute) Portainer-API, aber Version, Images und Container über die Attrappe aus test_installation."""
+
+    UEBER_ATTRAPPE = {
+        "version",
+        "image_laden",
+        "container_anlegen",
+        "container_starten",
+        "container_details",
+        "container_logs",
+        "container_entfernen",
+    }
+
+    def __init__(self, echt: Any, attrappe: Any) -> None:
+        self._echt = echt
+        self._attrappe = attrappe
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._attrappe if name in self.UEBER_ATTRAPPE else self._echt, name)
+
+
+async def test_portainer_aktualisiert_sich_selbst() -> None:
+    from test_installation import PortainerServer
+
+    nas = Nas()
+    nas.hub_tags["portainer/portainer-updater"] = ["latest", "2.45.4", "2.39.1"]
+    hass, eintrag, kern = kern_bauen(nas)
+    await kern.async_refresh()
+    assert kern.data["apps"]["2_portainer"]["install_aktion"] == "portainer"
+
+    server = PortainerServer()
+    weiter = asyncio.Event()
+    starten = server.container_starten
+
+    async def starten_wenn_erlaubt(umgebung: Any, container_id: str) -> None:
+        await weiter.wait()
+        await starten(umgebung, container_id)
+
+    async def schnell(sekunden: float) -> None:
+        await asyncio.sleep(0)
+
+    server.container_starten = starten_wenn_erlaubt  # type: ignore[method-assign]
+    kern.portainer = SelbstPortainer(kern.portainer, server)  # type: ignore[assignment]
+    kern.schlafen = schnell  # type: ignore[assignment]
+    entitaeten: list[Any] = []
+    await update_plattform.async_setup_entry(hass, eintrag, entitaeten.extend)
+    entitaet = next(e for e in entitaeten if e._app_id == "2_portainer")
+    assert entitaet.supported_features & UpdateEntityFeature.INSTALL
+
+    await entitaet.async_install(None, backup=False)
+    await asyncio.sleep(0)
+    assert kern.laeufe["2_portainer"]["aktion"] == "portainer" and entitaet.in_progress
+
+    # solange Portainer sich erneuert, ruht der Abgleich – sonst wären alle Apps kurz „nicht verfügbar“
+    vorher = kern.data
+    nas.sitzung.antworten["/api/endpoints"] = Antwort(502, {})
+    await kern.async_refresh()
+    assert kern.last_update_success and kern.data is vorher
+
+    nas.sitzung.antworten["/api/endpoints"] = lambda kopf: Antwort(200, [{"Id": 2, "Name": "local", "Type": 1}])
+    weiter.set()
+    await hass.aufgaben[-1]
+    lauf = kern.laeufe["2_portainer"]
+    assert lauf["status"] == "fertig", lauf["meldung"]
+    assert server.konfig["Image"] == "portainer/portainer-updater:2.45.4"
+    # danach wieder normal abgeglichen: Portainer meldet die neue Version
+    portainer = kern.data["apps"]["2_portainer"]
+    assert portainer["installiert"] == "2.45.4" and not portainer["update"] and not entitaet.in_progress

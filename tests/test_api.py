@@ -264,3 +264,36 @@ async def test_docker_hub_hauptversion() -> None:
     assert await hub.hauptversion("gibts/nicht") is None
     sitzung.antworten["/v2/repositories/x/y/tags"] = ClientConnectionError("weg")
     assert await hub.hauptversion("x/y") is None
+
+
+async def test_container_fuer_den_updater() -> None:
+    sitzung = Sitzung()
+    sitzung.antworten["POST /api/endpoints/2/docker/containers/create"] = Antwort(201, {"Id": "abc", "Warnings": []})
+    sitzung.antworten["POST /api/endpoints/2/docker/containers/abc/start"] = Antwort(204, roh="")
+    sitzung.antworten["GET /api/endpoints/2/docker/containers/abc/json"] = Antwort(200, {"State": {"Status": "exited"}})
+    sitzung.antworten["GET /api/endpoints/2/docker/containers/abc/logs"] = Antwort(200, roh='{"message":"ok"}\r\n')
+    sitzung.antworten["DELETE /api/endpoints/2/docker/containers/abc"] = Antwort(204, roh="")
+    p = portainer(sitzung)
+    assert await p.container_anlegen(2, "pebs-portainer-updater-1", {"Image": "x"}) == "abc"
+    anlegen = sitzung.anfragen[-1]
+    assert anlegen["params"] == {"name": "pebs-portainer-updater-1"} and anlegen["json"] == {"Image": "x"}
+    await p.container_starten(2, "abc")
+    assert (await p.container_details(2, "abc"))["State"]["Status"] == "exited"
+    assert await p.container_details(2, "fehlt") is None  # 404
+    assert await p.container_logs(2, "abc") == '{"message":"ok"}\r\n'
+    assert sitzung.anfragen[-1]["params"] == {"stdout": "1", "stderr": "1", "tail": "50"}
+    await p.container_entfernen(2, "abc")
+    assert sitzung.anfragen[-1]["methode"] == "DELETE" and sitzung.anfragen[-1]["params"] == {"force": "1"}
+    sitzung.antworten["POST /api/endpoints/2/docker/containers/create"] = Antwort(200, {"Warnings": []})
+    with pytest.raises(api.PortainerFehler, match="nicht angelegt"):
+        await p.container_anlegen(2, "x", {})
+
+
+async def test_docker_hub_tags() -> None:
+    sitzung = Sitzung()
+    sitzung.antworten["/v2/repositories/portainer/portainer-updater/tags"] = Antwort(
+        200, {"results": [{"name": "2.45.4"}, {"name": "latest"}, {"kaputt": 1}]}
+    )
+    hub = api.DockerHubApi(sitzung)
+    assert await hub.tags("portainer/portainer-updater") == ["2.45.4", "latest"]
+    assert await hub.tags("gibts/nicht") is None

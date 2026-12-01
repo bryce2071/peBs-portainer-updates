@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from ha_attrappe import UHR
 from portainer_updates.api import DsmAnmeldungFehler, DsmFehler, PortainerFehler
-from portainer_updates.installation import Installation
+from portainer_updates.installation import HELFER_LABEL, Installation, PortainerInstallation
 
 STACK_DATEI = (
     "services:\n"
@@ -384,3 +384,235 @@ async def test_feste_version_eintragen() -> None:
     assert status(lauf)["stoppen"] == status(lauf)["snapshot"] == "uebersprungen"
     assert "stoppen" not in portainer.protokoll
     assert lauf["schritte"][4]["text"] == "Feste Version eintragen und starten"
+
+
+# ---------------------------------------------------------------- Portainer selbst (über Portainers Updater)
+
+UPDATER_FERTIG = '{"level":"info","message":"Update process completed"}\r\n'
+
+
+class PortainerServer:
+    """Portainer, der sich vom Updater ersetzen lässt: nach dem Start des Updaters antwortet version() der Reihe
+    nach mit ``nach_start`` (None = gerade nicht erreichbar); der Updater meldet ``helfer`` (Status, Exit-Code)."""
+
+    def __init__(
+        self,
+        nach_start: list[str | None] | None = None,
+        helfer: list[tuple[str, int]] | None = None,
+        mounts: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.nach_start = list(nach_start if nach_start is not None else [None, None, "2.45.4"])
+        self.helfer = list(helfer if helfer is not None else [("running", 0), ("exited", 0)])
+        self.gestartet = False
+        self.protokoll: list[str] = []
+        self.konfig: dict[str, Any] | None = None
+        self.logs = UPDATER_FERTIG
+        server = {
+            "Id": "p1",
+            "Names": ["/portainer"],
+            "Image": "portainer/portainer-ce",
+            "State": "running",
+            "Labels": {"io.portainer.server": "true"},
+            "Mounts": mounts
+            if mounts is not None
+            else [
+                {"Type": "bind", "Source": "/var/run/docker.sock"},
+                {"Type": "bind", "Source": "/volume1/docker/portainer"},
+            ],
+        }
+        self.liste: list[dict[str, Any]] = [server]
+
+    @staticmethod
+    def _naechste(folge: list[Any]) -> Any:
+        return folge.pop(0) if len(folge) > 1 else folge[0]
+
+    async def version(self) -> str | None:
+        return self._naechste(self.nach_start) if self.gestartet else "2.45.3"
+
+    async def container(self, umgebung: Any) -> list[dict[str, Any]]:
+        self.protokoll.append("container")
+        return list(self.liste)
+
+    async def image_laden(self, umgebung: Any, image: str) -> None:
+        self.protokoll.append(f"laden {image}")
+
+    async def container_anlegen(self, umgebung: Any, name: str, konfig: dict[str, Any]) -> str:
+        self.protokoll.append(f"anlegen {name.rsplit('-', 1)[0]}")
+        self.konfig = konfig
+        return "helfer1"
+
+    async def container_starten(self, umgebung: Any, container_id: str) -> None:
+        self.protokoll.append(f"starten {container_id}")
+        self.gestartet = True
+
+    async def container_details(self, umgebung: Any, container_id: str) -> dict[str, Any] | None:
+        if container_id != "helfer1":
+            return None
+        status, code = self._naechste(self.helfer)
+        return {"State": {"Status": status, "ExitCode": code}}
+
+    async def container_logs(self, umgebung: Any, container_id: str, zeilen: int = 50) -> str:
+        return self.logs
+
+    async def container_entfernen(self, umgebung: Any, container_id: str) -> None:
+        self.protokoll.append(f"entfernen {container_id}")
+
+
+class Hub:
+    def __init__(self, tags: list[str] | None = None) -> None:
+        self.liste = tags
+
+    async def tags(self, repository: str) -> list[str] | None:
+        assert repository == "portainer/portainer-updater"
+        return self.liste
+
+
+def portainer_lauf(
+    server: PortainerServer, dsm: Dsm | None = None, snapshot: bool = False, hub: Hub | None = None, **werte: Any
+) -> tuple[PortainerInstallation, list[float]]:
+    pausen: list[float] = []
+
+    async def schlafen(sekunden: float) -> None:
+        pausen.append(sekunden)
+
+    app = {
+        "id": "2_portainer",
+        "name": "Portainer",
+        "art": "container",
+        "umgebung_id": 2,
+        "container": "portainer",
+        "image": "portainer/portainer-ce",
+        "installiert": "2.45.3",
+        "install_aktion": "portainer",
+        "install_ziel": "2.45.4",
+        "install_image": "portainer/portainer-ce:2.45.4",
+    }
+    app.update(werte)
+    installation = PortainerInstallation(
+        app=app,
+        portainer=server,  # type: ignore[arg-type]
+        hub=hub or Hub(["latest", "2.45.4", "2.45.3", "2.39.1"]),  # type: ignore[arg-type]
+        dsm=dsm,  # type: ignore[arg-type]
+        snapshot=snapshot,
+        melden=lambda: None,
+        jetzt=lambda: UHR.jetzt,
+        schlafen=schlafen,
+        start_zeit_s=60,
+        takt_s=5,
+    )
+    return installation, pausen
+
+
+class SnapshotDsm(Dsm):
+    async def snapshot_anlegen(self, freigabe: str, beschreibung: str) -> str:
+        self._schritt(f"snapshot {freigabe}")
+        assert "2.45.3 → 2.45.4" in beschreibung
+        return "GMT+01-2026.12.01-21.40.00"
+
+
+async def test_portainer_update_komplett() -> None:
+    server, dsm = PortainerServer(), SnapshotDsm()
+    installation, pausen = portainer_lauf(server, dsm, snapshot=True)
+    lauf = await installation.ausfuehren()
+    assert lauf["status"] == "fertig" and lauf["prozent"] == 100
+    assert lauf["meldung"] == "Portainer läuft jetzt mit Version 2.45.4 (portainer/portainer-ce:2.45.4)."
+    assert [s["id"] for s in lauf["schritte"]] == ["pruefen", "laden", "snapshot", "starten", "warten", "aufraeumen"]
+    assert set(status(lauf).values()) == {"fertig"}
+    assert lauf["snapshots"] == ["docker: GMT+01-2026.12.01-21.40.00"]
+    assert server.protokoll == [
+        "container",
+        "laden portainer/portainer-ce:2.45.4",
+        "laden portainer/portainer-updater:2.45.4",
+        "anlegen pebs-portainer-updater",
+        "starten helfer1",
+        "entfernen helfer1",
+    ]
+    assert dsm.protokoll == ["anmelden", "verfuegbar", "snapshot docker", "abmelden"]
+    # genau so, wie Portainer seinen Updater selbst startet – plus Kennzeichen und TTY für das Protokoll
+    assert server.konfig == {
+        "Image": "portainer/portainer-updater:2.45.4",
+        "Cmd": ["portainer", "--image", "portainer/portainer-ce:2.45.4", "--env-type", "standalone"],
+        "Labels": {"io.portainer.updater": "true", "io.portainer.hideStack": "true", HELFER_LABEL: "true"},
+        "Tty": True,
+        "HostConfig": {
+            "Binds": ["/var/run/docker.sock:/var/run/docker.sock"],
+            "AutoRemove": False,
+            "RestartPolicy": {"Name": "no"},
+        },
+    }
+    assert len(pausen) == 4  # 3× auf Portainer warten, 1× auf das Ende des Updaters
+
+
+async def test_portainer_update_zurueckgenommen() -> None:
+    server = PortainerServer(nach_start=[None, "2.45.3"], helfer=[("exited", 1)])
+    server.logs = (
+        '{"level":"info","message":"Starting new container"}\r\n'
+        '{"level":"error","error":"Container exited unexpectedly","message":"Unable to monitor container health"}\r\n'
+        '{"level":"info","message":"Successfully restarted old container and cleaned up temporary container"}\r\n'
+    )
+    lauf = await portainer_lauf(server)[0].ausfuehren()
+    assert lauf["status"] == "fehler" and status(lauf)["warten"] == "fehler"
+    assert lauf["meldung"] == (
+        "Die neue Version ist nicht angelaufen – der Updater hat wieder Portainer 2.45.3 gestartet. "
+        "Grund: Unable to monitor container health (Container exited unexpectedly)."
+    )
+    assert server.protokoll[-1] == "entfernen helfer1" and lauf["rueckweg"] is None
+
+
+async def test_portainer_updater_bricht_sofort_ab() -> None:
+    server = PortainerServer(nach_start=["2.45.3"], helfer=[("exited", 1)])
+    server.logs = '{"level":"error","message":"failed finding container"}\r\n'
+    lauf = await portainer_lauf(server)[0].ausfuehren()
+    assert lauf["meldung"] == "Der Portainer-Updater hat abgebrochen: failed finding container."
+
+
+async def test_portainer_meldet_sich_nicht_mehr() -> None:
+    server = PortainerServer(nach_start=[None])
+    installation, pausen = portainer_lauf(server)
+    lauf = await installation.ausfuehren()
+    assert lauf["status"] == "fehler"
+    assert lauf["meldung"] == "Portainer meldet sich nach 1 Minute nicht mit Version 2.45.4."
+    assert "Container Manager" in lauf["rueckweg"] and "entfernen helfer1" not in server.protokoll
+    assert len(pausen) == 12
+
+
+async def test_portainer_updater_noch_nicht_fertig() -> None:
+    server = PortainerServer(nach_start=["2.45.4"], helfer=[("running", 0)])
+    lauf = await portainer_lauf(server)[0].ausfuehren()
+    assert lauf["status"] == "fertig" and status(lauf)["aufraeumen"] == "uebersprungen"
+    assert "später im Container Manager löschen" in lauf["schritte"][5]["text"]
+    assert "entfernen helfer1" not in server.protokoll  # nie mitten im Ablauf wegnehmen
+
+
+async def test_portainer_vorab_pruefungen() -> None:
+    # ohne Kennzeichen io.portainer.server: gar nicht erst anfangen
+    server = PortainerServer()
+    server.liste[0]["Labels"] = {}
+    lauf = await portainer_lauf(server)[0].ausfuehren()
+    assert lauf["meldung"].startswith("Kein laufender Portainer-Container mit dem Kennzeichen")
+    assert lauf["meldung"].endswith("Es wurde nichts geändert, Portainer läuft wie bisher.")
+    assert server.protokoll == ["container"]
+
+    # kein passender Updater auf Docker Hub (oder Docker Hub weg)
+    for hub in (Hub(None), Hub(["latest", "2.46.0"])):
+        lauf = await portainer_lauf(PortainerServer(), hub=hub)[0].ausfuehren()
+        assert "portainer/portainer-updater" in lauf["meldung"]
+
+    # schon aktuell
+    lauf = await portainer_lauf(PortainerServer(), install_ziel="2.45.3")[0].ausfuehren()
+    assert lauf["meldung"].startswith("Portainer läuft schon mit Version 2.45.3.")
+
+    # Daten im Docker-Volume: Snapshot nicht möglich
+    server = PortainerServer(mounts=[{"Type": "volume", "Source": "/volume1/@docker/volumes/portainer_data/_data"}])
+    lauf = await portainer_lauf(server, SnapshotDsm(), snapshot=True)[0].ausfuehren()
+    assert "nicht in einem freigegebenen Ordner, sondern in einem Volume" in lauf["meldung"]
+
+    # ein Updater läuft noch → abbrechen; Reste früherer Läufe → wegräumen
+    server = PortainerServer()
+    rest = {"Id": "alt", "Names": ["/pebs-portainer-updater-0"], "State": "running", "Labels": {HELFER_LABEL: "true"}}
+    server.liste.append(rest)
+    lauf = await portainer_lauf(server)[0].ausfuehren()
+    assert "Es läuft noch ein Portainer-Updater" in lauf["meldung"]
+    rest["State"] = "exited"
+    lauf = await portainer_lauf(server)[0].ausfuehren()
+    assert lauf["status"] == "fertig" and "entfernen alt" in server.protokoll

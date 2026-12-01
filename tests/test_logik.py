@@ -317,12 +317,24 @@ def test_github_fehler_als_hinweis() -> None:
 
 
 def test_container_ohne_stack_anleitung() -> None:
-    app = logik.apps_bilden(portainer_beispiel())["2_portainer"]
-    logik.release_einbauen(app, release("2.34.0", "portainer/portainer"))
-    assert app["update"] is True
+    eintrag = container("jellyfin", "jellyfin/jellyfin:10.10.0")
+    app = logik.apps_bilden([eintrag])["2_jellyfin"]
+    logik.release_einbauen(app, release("v10.11.0", "jellyfin/jellyfin"))
+    assert app["update"] is True and app["art"] == "container"
     assert app["anleitung"][1].startswith("Einen Snapshot")
-    assert "portainer/portainer-ce:2.34.0" in app["anleitung"][2]
-    assert "Container Manager" in app["tipp"]
+    assert "Duplicate/Edit" in app["anleitung"][2] and "jellyfin/jellyfin:10.11.0" in app["anleitung"][2]
+
+
+def test_portainer_selbst() -> None:
+    app = logik.apps_bilden(portainer_beispiel())["2_portainer"]
+    logik.release_einbauen(app, release("2.34.0", "portainer/portainer") | {"name": "Release 2.34.0 STS"})
+    assert app["update"] is True
+    assert "Container Manager" in app["anleitung"][2] and "portainer/portainer-ce:2.34.0" in app["anleitung"][2]
+    assert "offiziellen Updater" in app["tipp"]
+    assert any("STS-Version" in h for h in app["hinweise"])
+    logik.install_planen(app, False)
+    assert app["installierbar"] and app["install_aktion"] == "portainer"
+    assert (app["install_ziel"], app["install_image"]) == ("2.34.0", "portainer/portainer-ce:2.34.0")
 
 
 def test_portainer_link() -> None:
@@ -500,7 +512,6 @@ def test_install_planen() -> None:
         ({"stack_id": None}, "Nur Stacks"),
         ({"installiert": None}, "unbekannt"),
         ({"zustand": "gestoppt"}, "gestoppt"),
-        ({"image": "portainer/portainer-ce:2.33.3"}, "Portainer"),
     ]:
         app = install_app(**werte)
         logik.install_planen(app, True)
@@ -590,3 +601,53 @@ def test_gestoppte_behalten() -> None:
     assert "Der Container c ist gestoppt." in app["hinweise"]
     app = logik.release_einbauen(vorher["2_dawarich"] | {"zustand": "gestoppt"}, None)
     assert "Der Stack dawarich ist gestoppt." in app["hinweise"]
+
+
+# ---------------------------------------------------------------- Portainer selbst
+
+
+def test_portainer_server_finden() -> None:
+    def c(name: str, image: str, zustand: str = "running", **labels: str) -> dict[str, Any]:
+        return {"Names": [f"/{name}"], "Image": image, "State": zustand, "Labels": labels}
+
+    server = c("portainer", "portainer/portainer-ce", **{"io.portainer.server": "true"})
+    updater = c("pebs-portainer-updater-1", "portainer/portainer-updater:2.45.4", **{"io.portainer.updater": "true"})
+    assert logik.portainer_server([updater, server]) == (server, None)
+    # nur über das Image-Kennzeichen – nie nach dem Namen raten (der Updater heißt auch „portainer/portainer…“)
+    ohne = c("portainer", "portainer/portainer-ce")
+    assert logik.portainer_server([ohne, updater])[1].startswith("Kein laufender Portainer-Container")
+    gestoppt = c("portainer", "portainer/portainer-ce", "exited", **{"io.portainer.server": "true"})
+    assert logik.portainer_server([gestoppt])[0] is None
+    zwei = [server, c("portainer2", "portainer/portainer-ee:2.45.3", **{"io.portainer.server": "true"})]
+    assert logik.portainer_server(zwei)[1].startswith("Mehrere")
+    fremd = c("x", "ich/eigenbau:1", **{"io.portainer.server": "true"})
+    assert "unbekannten Image" in logik.portainer_server([fremd])[1]
+
+
+def test_updater_tag() -> None:
+    tags = ["latest", "2.45.4", "2.45.3", "2.39.1", "2.46.0", "2.45.4-alpine", "develop"]
+    assert logik.updater_tag(tags, "2.45.4") == "2.45.4"
+    assert logik.updater_tag(["latest", "2.45.3", "2.39.1", "2.46.0"], "2.45.4") == "2.45.3"
+    assert logik.updater_tag(["latest", "2.46.0"], "2.45.4") is None
+    assert logik.updater_tag(None, "2.45.4") is None
+
+
+def test_updater_meldung() -> None:
+    logs = (
+        '{"level":"info","message":"Updating Portainer on standalone environment"}\r\n'
+        '{"level":"error","error":"no such image","message":"Unable to pull image"}\r\n'
+        '{"level":"info","message":"Successfully restarted old container and cleaned up temporary container"}\r\n'
+    )
+    assert logik.updater_meldung(logs) == "Unable to pull image (no such image)"
+    assert logik.updater_meldung('{"level":"info","message":"Update process completed"}') == "Update process completed"
+    assert logik.updater_meldung("panic: kaputt\n") == "panic: kaputt"
+    assert logik.updater_meldung("") is None
+
+
+def test_docker_socket() -> None:
+    assert logik.docker_socket({"Mounts": [{"Source": "/run/docker.sock", "Destination": "/var/run/docker.sock"}]}) == (
+        "/run/docker.sock"
+    )
+    assert logik.docker_socket({"Mounts": [{"Source": "/volume1/docker/portainer", "Destination": "/data"}]}) == (
+        "/var/run/docker.sock"
+    )
