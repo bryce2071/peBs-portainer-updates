@@ -133,16 +133,15 @@ class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
 
     @property
     def supported_features(self) -> UpdateEntityFeature:
-        """Installieren nur, wenn es ein Update gibt und die App ein Portainer-Stack ist.
+        """Release-Notes und Fortschritt – aber kein Installieren im Update-Dialog von Home Assistant.
 
-        Ohne „Sicherung“-Merkmal: Den Schalter „Sicherung erstellen“ zeigt Home Assistant für solche Updates
-        ausgeschaltet an – so liefen Updates ohne Snapshot. Aus Einstellungen → Updates gibt es deshalb immer einen
-        Snapshot, sobald er eingerichtet ist; ohne Snapshot geht es nur bewusst über den Haken in der Karte.
+        Updates starten nur in der Karte (mit Snapshot, Begleiter-Prüfung und Rückfrage). Der Dialog zeigt oben
+        einen Link dorthin (async_release_notes); „Überspringen“ geht dort weiterhin.
         """
         app = self._app or {}
         merkmale = UpdateEntityFeature.RELEASE_NOTES
         if (app.get("installierbar") and app.get("install_aktion") in ("update", "portainer")) or self.in_progress:
-            merkmale |= UpdateEntityFeature.INSTALL | UpdateEntityFeature.PROGRESS
+            merkmale |= UpdateEntityFeature.PROGRESS
         return merkmale
 
     @property
@@ -156,25 +155,22 @@ class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
         return int(lauf.get("prozent") or 0) if lauf and lauf.get("status") in ("laeuft", "wartet") else None
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
-        """Aus Einstellungen → Updates: startet das Update im Hintergrund (Fortschritt über in_progress)."""
-        app = self._app or {}
-        if app.get("install_aktion") not in ("update", "portainer"):
-            raise HomeAssistantError(app.get("install_grund") or "Für diese App gibt es kein Update zum Installieren.")
-        bereit = self.coordinator.dsm_bereit
-        await self.coordinator.async_installieren(
-            self._app_id,
-            version=version,
-            snapshot=bereit,
-            warten=False,
-            snapshot_aus=None if bereit else "nicht eingerichtet (Optionen der Integration → Snapshot vor Updates)",
-        )
+        """Wird nicht angeboten (kein Merkmal „Installieren“) – Updates starten nur in der Karte."""
+        raise HomeAssistantError("Updates von Portainer-Apps startest du in der Karte „App-Updates“.")
 
     def version_is_newer(self, latest_version: str, installed_version: str) -> bool:
         """Gleicher Vergleich wie in der Logik – auch für Build-Nummern wie 1.31.0-ls334."""
         return logik.ist_neuer(latest_version, installed_version)
 
     async def async_release_notes(self) -> str | None:
-        return self.coordinator.release_notizen(self._app_id)
+        """Im Update-Dialog von Home Assistant: oben der Weg zur Karte (installiert wird nur dort), dann die Notizen.
+
+        Die Karte selbst holt die Notizen ohne diesen Hinweis (portainer_updates/notizen_neu)."""
+        notizen = self.coordinator.release_notizen(self._app_id)
+        pfad = (self.coordinator.hass.data.get(DOMAIN) or {}).get("karte_pfad")
+        hinweis = "**Updates startest du in der Karte „App-Updates“** – mit Snapshot, Begleiter-Prüfung und Rückfrage."
+        hinweis += f" [Zur Karte →]({pfad})" if pfad else " Du findest sie im Dashboard."
+        return f"{hinweis}\n\n---\n\n{notizen}" if notizen else hinweis
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

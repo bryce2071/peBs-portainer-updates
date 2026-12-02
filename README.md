@@ -5,7 +5,7 @@ gibt – als Update-Entität (Einstellungen → Updates, mit Release-Notes und �
 **Karte**: je App ein Aufklapp-Bereich untereinander, aufgeklappt nur, wenn eine neuere Version da ist. Die
 Update-Anleitung mit der konkreten neuen Image-Zeile steht immer drin. Neue Stacks in Portainer erscheinen von selbst.
 
-Das **Update selbst** startest du direkt aus der Karte (oder unter Einstellungen → Updates): neues Image laden,
+Das **Update selbst** startest du nur in der Karte (unter Einstellungen → Updates steht ein Link dorthin): neues Image laden,
 Stack stoppen, **Snapshot** vom docker-Ordner (Synology Snapshot Replication), neue Version eintragen, starten und
 warten, bis alles läuft – mit Fortschrittsbalken, der laufende Schritt blinkt. Vorher prüft die Integration die
 Release-Notes **aller Zwischenversionen** auf Anforderungen an Datenbank, Redis & Co. und zeigt neuere
@@ -13,7 +13,7 @@ Hauptversionen der Begleiter-Container.
 
 *English: Shows for every app in Portainer which version is running and whether GitHub has a newer stable
 release – as update entities (with release notes and skip) and in a card with one collapsible section per app,
-expanded only when an update is available. Updates can be installed from Home Assistant (pull, stop, Synology
+expanded only when an update is available. Updates are installed from the card only (pull, stop, Synology
 snapshot, change the image line, redeploy, wait) with a progress display; Portainer itself is updated through
 Portainer's official updater container. Release notes of all intermediate versions are scanned for
 database/companion requirements. New Portainer stacks appear automatically. German user interface.*
@@ -109,9 +109,10 @@ eingebaute Updates), den die Integration als kurzlebigen Hilfs-Container startet
 
 Danach läuft Portainer mit fester Version (z. B. `portainer/portainer-ce:2.45.4`).
 
-Aus **Einstellungen → Updates** geht es auch – dort immer mit Snapshot, sobald er eingerichtet ist (einen Schalter
-„Sicherung erstellen“ gibt es dort nicht; ohne Snapshot geht es nur bewusst über den Haken in der Karte). Eine neue Hauptversion,
-unklare Anforderungen an Begleiter und „Datenbank zuerst“ gehen aber nur über die Karte.
+**Gestartet wird ein Update nur in der Karte.** Unter Einstellungen → Updates stehen die Updates mit Release-Notes
+und „Überspringen“ – statt „Installieren“ steht dort oben ein Link zur Karte. Die Karte meldet dafür einmal je
+Aufruf, auf welcher Seite sie steht. Eine neue Hauptversion, unklare Anforderungen an Begleiter und „Datenbank
+zuerst“ werden in der Karte bestätigt.
 
 **Snapshot einrichten:** Optionen → **Snapshot vor Updates**: Adresse der DSM (z. B. `https://192.168.178.2:5001`),
 Benutzer mit Administratorrechten, Passwort und – bei 2-Faktor-Anmeldung – einmal der aktuelle Code. Die DSM gibt
@@ -126,7 +127,8 @@ z. B. `update.paperless_ngx_app_update`:
 
 - Zustand `on` = neuere Version da, `off` = aktuell oder übersprungen, `unknown` = Version oder Repo unbekannt.
 - `installed_version`, `latest_version`, `release_url`, Release-Notes im Update-Dialog.
-- Installieren mit Fortschritt (`in_progress`, `update_percentage`), immer mit Snapshot (sofern eingerichtet).
+- Fortschritt eines laufenden Updates (`in_progress`, `update_percentage`). Installieren geht nur über die Karte –
+  im Update-Dialog von Home Assistant steht oben ein Link dorthin.
 - Attribute für die Karte: `image`, `neues_image`, `stack`, `container`, `repo`, `veroeffentlicht`, `weitere`
   (Begleiter samt Hauptversionen), `hinweise`, `anleitung`, `tipp`, `eigener_hinweis`, `portainer_url`, `geprueft`,
   `installierbar`, `install_aktion` (`update`, `festschreiben` oder `portainer`), `install_ziel`, `install_image`,

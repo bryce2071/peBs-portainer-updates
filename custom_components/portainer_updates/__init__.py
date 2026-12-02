@@ -16,6 +16,7 @@ Aufbau
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import Any
 
 import voluptuous as vol
@@ -28,6 +29,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DIENST_ANTWORTEN, DIENST_INSTALLIEREN, DIENST_PRUEFEN, DOMAIN, KARTE_URL, STATIC_URL
@@ -87,7 +89,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 translation_domain=DOMAIN, translation_key="keine_frage", translation_placeholders={"entity": entity_id}
             ) from err
 
+    # Wo die Karte steht (meldet sie selbst) – für den Link im Update-Dialog von Home Assistant
+    ort: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.karte")
+    merker = hass.data.setdefault(DOMAIN, {})
+    merker["karte_store"] = ort
+    merker["karte_pfad"] = ((await ort.async_load()) or {}).get("pfad")
     websocket_api.async_register_command(hass, _ws_notizen_installiert)
+    websocket_api.async_register_command(hass, _ws_notizen_neu)
+    websocket_api.async_register_command(hass, _ws_karte_ort)
     hass.services.async_register(DOMAIN, DIENST_PRUEFEN, _pruefen, schema=vol.Schema({}))
     hass.services.async_register(
         DOMAIN,
@@ -120,17 +129,54 @@ async def _ws_notizen_installiert(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """Release-Notes der installierten Version einer App – für die Karte (null, wenn es keine gibt)."""
-    eintrag_reg = er.async_get(hass).async_get(msg["entity_id"])
-    eintrag = (
-        hass.config_entries.async_get_entry(eintrag_reg.config_entry_id)
-        if eintrag_reg is not None and eintrag_reg.platform == DOMAIN and eintrag_reg.config_entry_id
-        else None
-    )
-    if eintrag is None or eintrag.state is not ConfigEntryState.LOADED:
+    eintrag, app_id = _app_finden(hass, msg["entity_id"])
+    if eintrag is None:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Keine App von peBs Portainer-Updates")
         return
-    app_id = str(eintrag_reg.unique_id).removeprefix(f"{eintrag.entry_id}_")
     connection.send_result(msg["id"], await eintrag.runtime_data.installierte_notizen(app_id))
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/notizen_neu", vol.Required("entity_id"): cv.entity_id}
+)
+@websocket_api.async_response
+async def _ws_notizen_neu(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Release-Notes der neuen Version (bzw. aller seit der installierten) – für die Karte, ohne den Hinweis, der
+    im Update-Dialog von Home Assistant oben steht."""
+    eintrag, app_id = _app_finden(hass, msg["entity_id"])
+    if eintrag is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Keine App von peBs Portainer-Updates")
+        return
+    connection.send_result(msg["id"], {"notizen": eintrag.runtime_data.release_notizen(app_id)})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/karte_ort", vol.Required("pfad"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _ws_karte_ort(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Die Karte meldet, auf welcher Seite sie steht (z. B. /lovelace/portainer-updates) – Ziel des Links im
+    Update-Dialog von Home Assistant."""
+    pfad = str(msg["pfad"]).split("?")[0].split("#")[0]
+    if pfad.startswith("//") or not re.fullmatch(r"/[A-Za-z0-9_\-./%]{1,200}", pfad):
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, "Ungültiger Pfad")
+        return
+    merker = hass.data.setdefault(DOMAIN, {})
+    if merker.get("karte_pfad") != pfad:
+        merker["karte_pfad"] = pfad
+        if store := merker.get("karte_store"):
+            await store.async_save({"pfad": pfad})
+    connection.send_result(msg["id"], {"pfad": pfad})
+
+
+def _app_finden(hass: HomeAssistant, entity_id: str) -> tuple[ConfigEntry | None, str]:
+    """Eintrag (geladen) und App-ID zu einer Update-Entität dieser Integration."""
+    eintrag_reg = er.async_get(hass).async_get(entity_id)
+    if eintrag_reg is None or eintrag_reg.platform != DOMAIN or not eintrag_reg.config_entry_id:
+        return None, ""
+    eintrag = hass.config_entries.async_get_entry(eintrag_reg.config_entry_id)
+    if eintrag is None or eintrag.state is not ConfigEntryState.LOADED:
+        return None, ""
+    return eintrag, str(eintrag_reg.unique_id).removeprefix(f"{eintrag.entry_id}_")
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: PortainerUpdatesConfigEntry) -> bool:

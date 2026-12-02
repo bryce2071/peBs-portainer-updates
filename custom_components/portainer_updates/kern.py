@@ -285,7 +285,6 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         bestaetigt: bool = False,
         warten: bool = True,
         begleiter_uebergehen: bool = False,
-        snapshot_aus: str | None = None,
     ) -> None:
         """Update (oder feste Version) für eine App starten – mit den Sicherungen aus der Karte."""
         if self.installation_laeuft:
@@ -312,6 +311,9 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
                 "bitte in der Karte prüfen und bestätigen."
             )
         braucht_snapshot = snapshot and app.get("install_aktion") in ("update", "portainer")
+        snapshot_aus = (
+            None if snapshot or self.dsm_bereit else "nicht eingerichtet (Optionen der Integration → Snapshot vor Updates)"
+        )
         if braucht_snapshot and not self.dsm_bereit:
             raise HomeAssistantError(
                 "Für den Snapshot fehlt der Zugang zur DSM (Optionen der Integration) – oder ohne Snapshot starten."

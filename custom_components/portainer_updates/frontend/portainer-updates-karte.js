@@ -16,6 +16,8 @@
  * Begleiter: klare Aussage, ob Datenbank, Redis & Co. für die neue Version aktualisiert werden müssen – Redis & Co.
  * stellt das Update mit um, eine Datenbank sperrt es („Datenbank zuerst“, bewusst übergehen möglich).
  * Geht der Snapshot nicht, hält das Update an: Grund, „Update abbrechen“ oder „Ohne Snapshot fortsetzen“.
+ * Updates starten nur hier: Im Update-Dialog von Home Assistant gibt es kein „Installieren“, dafür oben einen Link
+ * hierher – die Karte meldet dafür einmal je Aufruf, auf welcher Seite sie steht.
  *
  * type: custom:portainer-updates-karte
  * titel: App-Updates            # optional
@@ -29,7 +31,7 @@
   const EDITOR_TAG = "portainer-updates-karte-editor";
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.4.1";
+  const VERSION = "1.5.0";
   if (customElements.get(TAG)) return;
 
   const MARKER = "portainer_updates";
@@ -464,6 +466,17 @@
       this._hass = hass;
       if (!this._config) return;
       this._aktualisieren();
+      this._ortMelden();
+    }
+
+    // Einmal je Seitenaufruf melden, wo die Karte steht – Ziel des Links im Update-Dialog von Home Assistant
+    // (dort lässt sich nicht installieren). Nicht aus der Vorschau im Dashboard-Editor.
+    _ortMelden() {
+      if (this._ortGemeldet || this._preview || !this.isConnected) return;
+      const pfad = window.location.pathname;
+      if (!pfad || !pfad.startsWith("/") || pfad.startsWith("/config")) return;
+      this._ortGemeldet = true;
+      this._hass.callWS({ type: "portainer_updates/karte_ort", pfad }).catch(() => {});
     }
 
     get hass() {
@@ -1365,14 +1378,18 @@
       return details;
     }
 
-    // Notizen der neuen Version (bzw. aller Versionen seit der installierten) – die Update-Entität liefert sie
+    // Notizen der neuen Version (bzw. aller Versionen seit der installierten) – von der Integration, ohne den
+    // Hinweis „Updates startest du in der Karte“, der im Update-Dialog von Home Assistant oben steht
     async _notizenEinsetzen(st, ziel) {
       const a = st.attributes;
       const schluessel = `${st.entity_id}@${a.latest_version}`;
       if (!this._notizen.has(schluessel)) {
         this._notizen.set(
           schluessel,
-          this._hass.callWS({ type: "update/release_notes", entity_id: st.entity_id }).catch(() => null)
+          this._hass
+            .callWS({ type: "portainer_updates/notizen_neu", entity_id: st.entity_id })
+            .then((antwort) => (antwort && antwort.notizen) || null)
+            .catch(() => null)
         );
       }
       const [text, markdown] = await Promise.all([this._notizen.get(schluessel), markdownBereit()]);

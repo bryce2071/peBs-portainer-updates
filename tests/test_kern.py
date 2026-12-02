@@ -160,7 +160,7 @@ async def test_entitaeten_neu_und_aufraeumen() -> None:
     attribute = paperless.extra_state_attributes
     assert attribute["portainer_updates"] is True and attribute["neues_image"].endswith(":3.5.2")
     assert attribute["anleitung"] and attribute["update_verfuegbar"] is True
-    assert await paperless.async_release_notes() == "## Fixes"
+    assert (await paperless.async_release_notes()).endswith("\n\n---\n\n## Fixes")  # oben der Weg zur Karte
 
     # ein Stack verschwindet aus Portainer → Gerät weg
     nas.container = [c for c in nas.container if c["Labels"].get("com.docker.compose.project") != "eigenbau"]
@@ -342,17 +342,18 @@ async def test_installieren_ueber_kern() -> None:
     await update_plattform.async_setup_entry(hass, eintrag, entitaeten.extend)
     entitaet = next(e for e in entitaeten if e._app_id == "2_dawarich")
     merkmale = entitaet.supported_features
-    assert merkmale & UpdateEntityFeature.INSTALL and merkmale & UpdateEntityFeature.PROGRESS
-    # kein Schalter „Sicherung erstellen“ (Home Assistant zeigt ihn ausgeschaltet an) – Snapshot gibt es trotzdem
+    # Installieren nur in der Karte: im Update-Dialog von Home Assistant kein „Installieren“ (und keine Sicherung)
+    assert not merkmale & UpdateEntityFeature.INSTALL and merkmale & UpdateEntityFeature.PROGRESS
     assert not merkmale & UpdateEntityFeature.BACKUP and merkmale & UpdateEntityFeature.RELEASE_NOTES
+    with pytest.raises(HomeAssistantError, match="in der Karte"):
+        await entitaet.async_install("1.24.0", backup=True)
     mealie = next(e for e in entitaeten if e._app_id == "2_mealie")  # latest → nur festschreiben, kein HA-Update
     assert mealie.supported_features == UpdateEntityFeature.RELEASE_NOTES
 
     # Fortschritt während des Laufs
     gesehen: list[tuple[bool, int | None]] = []
     kern.async_add_listener(lambda: gesehen.append((entitaet.in_progress, entitaet.update_percentage)))
-    await entitaet.async_install("1.24.0", backup=False)  # aus Einstellungen → Updates
-    await hass.aufgaben[-1]
+    await kern.async_installieren("2_dawarich", version="1.24.0", snapshot=True)  # aus der Karte
 
     lauf = kern.laeufe["2_dawarich"]
     assert lauf["status"] == "fertig" and lauf["snapshots"] == ["docker: GMT+01-2026.12.01-20.31.05"]
@@ -391,7 +392,7 @@ async def test_nur_ein_update_gleichzeitig_und_ha_dialog() -> None:
     entitaet = next(e for e in entitaeten if e._app_id == "2_dawarich")
     assert not entitaet.supported_features & UpdateEntityFeature.BACKUP  # kein DSM-Zugang
 
-    await entitaet.async_install(None, backup=False)  # aus Einstellungen → Updates: läuft im Hintergrund
+    await kern.async_installieren("2_dawarich", snapshot=False, warten=False)  # aus der Karte: im Hintergrund
     await asyncio.sleep(0)
     assert kern.installation_laeuft and entitaet.in_progress
     assert entitaet.extra_state_attributes["installation_laeuft"] is True
@@ -403,13 +404,11 @@ async def test_nur_ein_update_gleichzeitig_und_ha_dialog() -> None:
     schritt = next(s for s in kern.laeufe["2_dawarich"]["schritte"] if s["id"] == "snapshot")
     assert schritt["text"] == "Snapshot – nicht eingerichtet (Optionen der Integration → Snapshot vor Updates)"
 
-    mealie = next(e for e in entitaeten if e._app_id == "2_mealie")  # Stack nicht in Portainer angelegt
-    with pytest.raises(HomeAssistantError, match="Nur Stacks"):
-        await mealie.async_install(None, backup=False)
-    paperless = next(e for e in entitaeten if e._app_id == "2_paperlessngx")
+    with pytest.raises(HomeAssistantError, match="Nur Stacks"):  # Stack nicht in Portainer angelegt
+        await kern.async_installieren("2_mealie", snapshot=False)
     kern.data["apps"]["2_paperlessngx"]["hauptversionssprung"] = True
     with pytest.raises(HomeAssistantError, match="in der Karte prüfen und bestätigen"):
-        await paperless.async_install(None, backup=False)
+        await kern.async_installieren("2_paperlessngx", snapshot=False)
 
 
 class SelbstPortainer:
@@ -459,9 +458,9 @@ async def test_portainer_aktualisiert_sich_selbst() -> None:
     entitaeten: list[Any] = []
     await update_plattform.async_setup_entry(hass, eintrag, entitaeten.extend)
     entitaet = next(e for e in entitaeten if e._app_id == "2_portainer")
-    assert entitaet.supported_features & UpdateEntityFeature.INSTALL
+    assert entitaet.supported_features & UpdateEntityFeature.PROGRESS
 
-    await entitaet.async_install(None, backup=False)
+    await kern.async_installieren("2_portainer", snapshot=False, warten=False)
     await asyncio.sleep(0)
     assert kern.laeufe["2_portainer"]["aktion"] == "portainer" and entitaet.in_progress
 
@@ -575,3 +574,28 @@ async def test_begleiter_aus_den_release_notes() -> None:
     )
     with pytest.raises(HomeAssistantError, match="Erst die Datenbank"):
         await kern.async_installieren("2_dawarich", snapshot=False)
+
+
+async def test_update_dialog_zeigt_weg_zur_karte() -> None:
+    nas = Nas()
+    nas.release_listen["Freika/dawarich"] = [gh("1.24.0", "## Neu"), gh("1.23.0", "alt")]
+    hass, eintrag, kern = kern_bauen(nas)
+    await kern.async_refresh()
+    entitaeten: list[Any] = []
+    await update_plattform.async_setup_entry(hass, eintrag, entitaeten.extend)
+    entitaet = next(e for e in entitaeten if e._app_id == "2_dawarich")
+
+    # noch nicht bekannt, wo die Karte steht: Hinweis ohne Link
+    notizen = await entitaet.async_release_notes()
+    hinweis, rest = notizen.split("\n\n---\n\n", 1)
+    assert hinweis == (
+        "**Updates startest du in der Karte „App-Updates“** – mit Snapshot, Begleiter-Prüfung und Rückfrage. "
+        "Du findest sie im Dashboard."
+    )
+    assert rest == kern.release_notizen("2_dawarich")
+    # die Karte hat ihren Ort gemeldet: mit Link
+    hass.data.setdefault("portainer_updates", {})["karte_pfad"] = "/lovelace/portainer-updates"
+    notizen = await entitaet.async_release_notes()
+    assert notizen.split("\n\n---\n\n", 1)[0].endswith("Rückfrage. [Zur Karte →](/lovelace/portainer-updates)")
+    # die Karte holt die Notizen ohne den Hinweis
+    assert "Updates startest du" not in kern.release_notizen("2_dawarich")
