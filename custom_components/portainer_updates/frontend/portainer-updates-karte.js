@@ -5,6 +5,7 @@
  * je App einen Aufklapp-Bereich untereinander – wie der peBs Aufklapp-Bereich: Überschrift mit Doppelpfeil rechts.
  * Aufgeklappt nur, wenn eine neuere Version da ist als die installierte; die Update-Hinweise stehen immer drin.
  * Wer einen Bereich von Hand auf- oder zuklappt, behält das auf diesem Gerät – bis die nächste Version erscheint.
+ * „Aktuell“ an jeder App und „Alles aktuell“ in der Zeile oben sind grün umrahmt.
  *
  * Installieren: Knopf „Update starten“ (bzw. „Feste Version eintragen“) mit Rückfrage direkt im Bereich – Snapshot ja/nein,
  * bei neuer Hauptversion oder Anforderungen an Datenbank & Co. ein Haken zum Bestätigen. Während des Updates zeigt der
@@ -20,7 +21,9 @@
 (() => {
   const TAG = "portainer-updates-karte";
   const EDITOR_TAG = "portainer-updates-karte-editor";
-  const VERSION = "1.2.0";
+  const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
+  const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
+  const VERSION = "1.2.1";
   if (customElements.get(TAG)) return;
 
   const MARKER = "portainer_updates";
@@ -52,6 +55,8 @@
     .liste, .bereich { display: flex; flex-direction: column; gap: var(--row-gap, 8px); }
     .liste { margin-top: var(--row-gap, 8px); }
     .zusammenfassung { color: var(--secondary-text-color); padding: 0 4px; }
+    .zusammenfassung .rahmen { display: inline-block; white-space: nowrap; line-height: 20px; padding: 1px 8px;
+      border: 1px solid var(--success-color, #4caf50); border-radius: 9999px; }
     .leer { color: var(--secondary-text-color); padding: 8px 4px; }
     ha-card.inhalt { padding: 12px 16px; display: flex; flex-direction: column; gap: 14px; }
     .versionen { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); gap: 4px 12px;
@@ -238,6 +243,73 @@
     return markdownLaden;
   }
 
+  // ---------- Status in der App-Überschrift ----------
+
+  // Das eingebaute Entitäts-Abzeichen der Überschriften-Karte (Symbol + „Aktuell“ / „Update verfügbar“ …),
+  // eingepackt in einen Rahmen, der grün ist, solange dort „Aktuell“ steht (Zustand off).
+  const STATUS_STYLE = `
+    :host { display: block; }
+    .rahmen { display: flex; align-items: center; box-sizing: border-box; }
+    .rahmen.aktuell { height: var(--ha-heading-badge-size, 26px); padding: 0 var(--ha-space-2, 8px);
+      border: 1px solid var(--success-color, #4caf50);
+      border-radius: var(--ha-heading-badge-border-radius, var(--ha-border-radius-pill, 9999px)); }
+  `;
+
+  class PortainerUpdatesStatus extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" });
+      this._rahmen = el("div", { class: "rahmen" });
+      this.shadowRoot.append(el("style", { text: STATUS_STYLE }), this._rahmen);
+    }
+
+    setConfig(config) {
+      if (!config || !config.entity) throw new Error("Entität fehlt.");
+      if (this._abzeichen && (!this._config || this._config.entity !== config.entity)) {
+        this._abzeichen.remove();
+        this._abzeichen = null;
+      }
+      this._config = config;
+      this._zeichnen();
+    }
+
+    set hass(hass) {
+      this._hass = hass;
+      this._zeichnen();
+    }
+
+    get hass() {
+      return this._hass;
+    }
+
+    _zeichnen() {
+      if (!this._config || !this._hass) return;
+      const st = this._hass.states[this._config.entity];
+      this._rahmen.classList.toggle("aktuell", !!st && st.state === "off");
+      if (!this._abzeichen) {
+        if (!customElements.get(EINGEBAUTES_ABZEICHEN)) {
+          if (!this._warten) {
+            this._warten = customElements.whenDefined(EINGEBAUTES_ABZEICHEN).then(() => {
+              this._warten = null;
+              this._zeichnen();
+            });
+          }
+          return;
+        }
+        this._abzeichen = document.createElement(EINGEBAUTES_ABZEICHEN);
+        this._abzeichen.setConfig({
+          type: "entity",
+          entity: this._config.entity,
+          show_state: true,
+          show_icon: true,
+          color: "state",
+        });
+        this._rahmen.append(this._abzeichen);
+      }
+      this._abzeichen.hass = this._hass;
+    }
+  }
+
   // ---------- Karte ----------
 
   class PortainerUpdatesKarte extends HTMLElement {
@@ -325,6 +397,9 @@
       } else if (typeof e.setConfig === "function") {
         e.setConfig(cfg);
       }
+      // auch beim Umbau den neuesten Stand mitgeben – sonst zeigt das Abzeichen bis zur nächsten Änderung
+      // irgendwo im Haus noch den alten Zustand (z. B. „Aktuell“, obwohl gerade eine neue Version gefunden wurde)
+      if (this._hass && e.hass !== this._hass) e.hass = this._hass;
     }
 
     // Entitäten der Integration: über die Plattform im Entitäten-Register (auch wenn gerade nicht verfügbar),
@@ -420,21 +495,29 @@
     }
 
     _zusammenfassungSetzen(alle, mitUpdate) {
-      let text;
-      if (!alle.length) text = "";
-      else if (alle.every((st) => st.state === "unavailable"))
-        text = "Portainer ist gerade nicht erreichbar – angezeigt wird der letzte Stand.";
-      else {
+      let teil = ""; // vorne: „Alles aktuell“ (grün umrahmt) oder die Zahl der Updates
+      let rest = "";
+      if (alle.length && alle.every((st) => st.state === "unavailable"))
+        rest = "Portainer ist gerade nicht erreichbar – angezeigt wird der letzte Stand.";
+      else if (alle.length) {
         const anzahl = mitUpdate.length;
-        const teil = anzahl === 0 ? "Alles aktuell" : anzahl === 1 ? "1 Update verfügbar" : `${anzahl} Updates verfügbar`;
+        teil = anzahl === 0 ? "Alles aktuell" : anzahl === 1 ? "1 Update verfügbar" : `${anzahl} Updates verfügbar`;
         const geprueft = alle.map((st) => st.attributes.geprueft).find(Boolean);
         const laeuft = alle.find((st) => this._laeuft(st));
-        text = `${teil} · ${alle.length} ${alle.length === 1 ? "App" : "Apps"}`;
-        if (laeuft) text += ` · Update läuft: ${laeuft.attributes.title || laeuft.entity_id} (${laeuft.attributes.lauf.prozent} %)`;
-        else if (geprueft) text += ` · zuletzt geprüft ${zeitpunkt(geprueft)}`;
+        rest = ` · ${alle.length} ${alle.length === 1 ? "App" : "Apps"}`;
+        if (laeuft) rest += ` · Update läuft: ${laeuft.attributes.title || laeuft.entity_id} (${laeuft.attributes.lauf.prozent} %)`;
+        else if (geprueft) rest += ` · zuletzt geprüft ${zeitpunkt(geprueft)}`;
       }
-      if (this._zusammenfassung.textContent !== text) this._zusammenfassung.textContent = text;
-      this._zusammenfassung.hidden = !text;
+      const z = this._zusammenfassung;
+      const sig = JSON.stringify([teil, rest, mitUpdate.length]);
+      if (z._sig !== sig) {
+        z._sig = sig;
+        z.replaceChildren(
+          ...(teil ? [el("span", { class: mitUpdate.length ? undefined : "rahmen", text: teil })] : []),
+          rest
+        );
+      }
+      z.hidden = !(teil || rest);
     }
 
     // ---------- ein Bereich je App ----------
@@ -487,7 +570,7 @@
         heading_style: this._config.stil === "subtitle" ? "subtitle" : "title",
         icon: this._icon(st),
         badges: [
-          { type: "entity", entity: st.entity_id, show_state: true, show_icon: true, color: "state" },
+          { type: `custom:${STATUS_TAG}`, entity: st.entity_id },
           {
             type: "button",
             icon: offen ? ICON_AUF : ICON_ZU,
@@ -1119,6 +1202,7 @@
     }
   }
 
+  if (!customElements.get(STATUS_TAG)) customElements.define(STATUS_TAG, PortainerUpdatesStatus);
   customElements.define(TAG, PortainerUpdatesKarte);
   if (!customElements.get(EDITOR_TAG)) customElements.define(EDITOR_TAG, PortainerUpdatesKarteEditor);
   window.customCards = window.customCards || [];
