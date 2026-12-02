@@ -736,6 +736,31 @@ def notizen_zusammenfassen(releases: list[dict[str, Any]]) -> str:
     return "\n\n---\n\n".join(teile)[:MAX_NOTIZEN]
 
 
+def release_zu_version(daten: Any, version: Any) -> dict[str, Any] | None:
+    """Das Release einer bestimmten Version aus der Liste der letzten Releases (/releases), sonst None."""
+    ziel = version_normal(version)
+    if ziel is None or not isinstance(daten, list):
+        return None
+    for eintrag in daten:
+        release = release_auswerten(eintrag)
+        if release and release["version"] == ziel:
+            return release
+    return None
+
+
+def tag_kandidaten(tag: Any, version: Any) -> list[str]:
+    """Mögliche GitHub-Tags einer installierten Version: das Image-Tag selbst (wenn es die Version ist), dann ohne
+    und mit „v“ – 3.5.1 → ['3.5.1', 'v3.5.1'], Image-Tag v3.31.0 → ['v3.31.0', '3.31.0']."""
+    normal = version_normal(version)
+    if normal is None:
+        return []
+    kandidaten: list[str] = []
+    for name in (str(tag) if tag and version_normal(tag) == normal else None, normal, f"v{normal}"):
+        if name and name not in kandidaten:
+            kandidaten.append(name)
+    return kandidaten
+
+
 _BEGLEITER_WORTE = re.compile(
     r"\b(postgres(?:ql)?|postgis|pgvector|mariadb|mysql|mongo(?:db)?|redis|valkey|gotenberg|tika|elasticsearch|"
     r"meilisearch)\b",

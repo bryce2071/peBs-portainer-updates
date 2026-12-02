@@ -78,6 +78,7 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         self._github_pause_bis: datetime | None = None
         self._erzwingen = False
         self._release_listen: dict[str, dict[str, Any]] = {}  # je Repo: daten, etag, geholt
+        self._installiert_notizen: dict[str, dict[str, Any]] = {}  # je „Repo@Version“: release, geholt
         self._hub: dict[str, dict[str, Any]] = {}  # je Image-Repository: wert, geholt
         self.laeufe: dict[str, dict[str, Any]] = {}  # je App: Fortschritt bzw. Ergebnis des letzten Updates
         self._installation: asyncio.Task[Any] | None = None
@@ -390,3 +391,42 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
     def release_notizen(self, app_id: str) -> str | None:
         app = ((self.data or {}).get("apps") or {}).get(app_id) or {}
         return app.get("notizen") or None
+
+    async def installierte_notizen(self, app_id: str) -> dict[str, Any] | None:
+        """Release der installierten Version (Name, Link, Datum, Notizen) – für die Karte.
+
+        Zuerst aus dem, was ohnehin da ist (neueste Version, Liste der letzten Releases). Sonst einmal gezielt bei
+        GitHub nach dem Tag gefragt und gemerkt; ohne Treffer erst nach dem GitHub-Abstand wieder.
+        """
+        app = ((self.data or {}).get("apps") or {}).get(app_id) or {}
+        repo, installiert = app.get("repo"), logik.version_normal(app.get("installiert"))
+        if not repo or not installiert:
+            return None
+        neueste = (self._releases.get(repo) or {}).get("release")
+        if neueste and neueste.get("version") == installiert:
+            return neueste
+        gefunden = logik.release_zu_version((self._release_listen.get(repo) or {}).get("daten"), installiert)
+        if gefunden:
+            return gefunden
+        schluessel = f"{repo}@{installiert}"
+        jetzt = dt_util.utcnow()
+        gemerkt = self._installiert_notizen.get(schluessel)
+        if gemerkt and (gemerkt["release"] or jetzt - gemerkt["geholt"] < self._github_abstand):
+            return gemerkt["release"]
+        if self._github_pause_bis and jetzt < self._github_pause_bis:
+            return None
+        for tag in logik.tag_kandidaten(app.get("tag"), installiert):
+            antwort = await self.github.release_zu_tag(repo, tag)
+            if antwort.status == 200:
+                gefunden = logik.release_auswerten(antwort.daten)
+                if gefunden:
+                    break
+            elif antwort.limit_erreicht:
+                self._github_pause_bis = (
+                    dt_util.utc_from_timestamp(antwort.reset) if antwort.reset else jetzt + timedelta(hours=1)
+                )
+                return None
+            elif antwort.status != 404:
+                return None  # vorübergehender Fehler: nichts merken, beim nächsten Öffnen erneut fragen
+        self._installiert_notizen[schluessel] = {"release": gefunden, "geholt": jetzt}
+        return gefunden

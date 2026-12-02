@@ -4,6 +4,8 @@
  * Findet alle Update-Entitäten der Integration von selbst (neue Stacks erscheinen ohne Änderung am Dashboard) und zeigt
  * je App einen Aufklapp-Bereich untereinander – wie der peBs Aufklapp-Bereich: Überschrift mit Doppelpfeil rechts.
  * Aufgeklappt nur, wenn eine neuere Version da ist als die installierte; die Update-Hinweise stehen immer drin.
+ * Release-Notes: die der installierten Version immer, die der neuen nur, solange sie nicht installiert ist – jeweils
+ * in einem Kasten mit dünnem Rahmen und eigenem Scrollbalken rechts.
  * Wer einen Bereich von Hand auf- oder zuklappt, behält das auf diesem Gerät – bis die nächste Version erscheint.
  * Der Status steht als Farbfläche da – an jeder App und vorne in der Zeile oben: grün = aktuell,
  * blau = Update verfügbar, magenta = neue Hauptversion (z. B. 3.x → 4.0).
@@ -24,7 +26,7 @@
   const EDITOR_TAG = "portainer-updates-karte-editor";
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.2.2";
+  const VERSION = "1.3.0";
   if (customElements.get(TAG)) return;
 
   const MARKER = "portainer_updates";
@@ -100,7 +102,18 @@
       transition: transform 0.2s ease; }
     details.notizen[open] > summary ha-icon { transform: rotate(90deg); }
     .notizen-inhalt { max-height: 420px; overflow: auto; margin-top: 6px; padding-right: 4px; }
-    .notizen-inhalt pre { white-space: pre-wrap; font: inherit; margin: 0; }
+    .kasten { position: relative; margin-top: 6px; border: 1px solid var(--divider-color, rgba(0, 0, 0, 0.12));
+      border-radius: 8px; }
+    .kasten-scroll { max-height: min(420px, 60vh); overflow-y: auto; padding: 8px 22px 8px 12px; scrollbar-width: none; }
+    .kasten-scroll::-webkit-scrollbar { display: none; }
+    .kasten-text pre { white-space: pre-wrap; font: inherit; margin: 0; }
+    .kasten-text ha-markdown { display: block; }
+    .leiste { position: absolute; top: 6px; bottom: 6px; right: 6px; width: 6px; border-radius: 3px;
+      background: var(--divider-color, rgba(0, 0, 0, 0.12)); touch-action: none; cursor: pointer; }
+    .griff { position: absolute; top: 0; left: 0; right: 0; border-radius: 3px; background: var(--secondary-text-color);
+      opacity: 0.75; touch-action: none; cursor: grab; }
+    .griff::before { content: ""; position: absolute; inset: -4px -10px; }
+    .griff.zieht { opacity: 1; cursor: grabbing; }
     .knoepfe { display: flex; flex-wrap: wrap; gap: 8px; }
     .knopf { font: inherit; color: var(--primary-color); background: none; border: 1px solid var(--divider-color);
       border-radius: 18px; padding: 6px 14px; cursor: pointer; text-decoration: none; display: inline-flex; gap: 6px;
@@ -235,6 +248,62 @@
     if (isNaN(d)) return "";
     const uhr = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
     return d.toDateString() === new Date().toDateString() ? `heute ${uhr} Uhr` : `${datum(iso)} ${uhr} Uhr`;
+  }
+
+  // Kasten mit dünnem Rahmen und eigenem Scrollbalken rechts. Die Scrollbalken des Systems blendet das Handy aus –
+  // dieser bleibt stehen, zeigt Länge und Stelle des Texts und lässt sich ziehen. Passt alles hinein, fehlt er.
+  function scrollKasten() {
+    const text = el("div", { class: "kasten-text" });
+    const scroller = el("div", { class: "kasten-scroll" }, text);
+    const griff = el("div", { class: "griff" });
+    const leiste = el("div", { class: "leiste", hidden: true }, griff);
+    const kasten = el("div", { class: "kasten" }, scroller, leiste);
+
+    const zuViel = () => scroller.scrollHeight - scroller.clientHeight;
+    const messen = () => {
+      const rest = zuViel();
+      leiste.hidden = rest <= 1;
+      if (leiste.hidden) return;
+      const bahn = leiste.clientHeight;
+      const hoehe = Math.min(bahn, Math.max(28, Math.round((bahn * scroller.clientHeight) / scroller.scrollHeight)));
+      griff.style.height = `${hoehe}px`;
+      griff.style.transform = `translateY(${Math.round(((bahn - hoehe) * scroller.scrollTop) / rest)}px)`;
+    };
+    scroller.addEventListener("scroll", messen, { passive: true });
+    if (typeof ResizeObserver === "function") {
+      const beobachter = new ResizeObserver(messen);
+      beobachter.observe(scroller);
+      beobachter.observe(text);
+    }
+
+    // Griff ziehen (Finger oder Maus)
+    let ziehen = null;
+    griff.addEventListener("pointerdown", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      griff.setPointerCapture(ev.pointerId);
+      ziehen = { y: ev.clientY, oben: scroller.scrollTop };
+      griff.classList.add("zieht");
+    });
+    griff.addEventListener("pointermove", (ev) => {
+      if (!ziehen) return;
+      const weg = leiste.clientHeight - griff.offsetHeight;
+      if (weg > 0) scroller.scrollTop = ziehen.oben + ((ev.clientY - ziehen.y) * zuViel()) / weg;
+    });
+    const loslassen = () => {
+      ziehen = null;
+      griff.classList.remove("zieht");
+    };
+    griff.addEventListener("pointerup", loslassen);
+    griff.addEventListener("pointercancel", loslassen);
+    // in die Leiste tippen: dorthin springen (Griff mittig an die Stelle)
+    leiste.addEventListener("pointerdown", (ev) => {
+      if (ev.target !== leiste) return;
+      const r = leiste.getBoundingClientRect();
+      const weg = r.height - griff.offsetHeight;
+      if (weg > 0) scroller.scrollTop = ((ev.clientY - r.top - griff.offsetHeight / 2) * zuViel()) / weg;
+    });
+    return { kasten, text };
   }
 
   let markdownLaden = null;
@@ -793,22 +862,25 @@
         );
       }
 
-      // Release-Notes
+      // Release-Notes: die der neuen Version nur, solange sie nicht installiert ist – die der installierten immer
       if (neuer) {
-        const ziel = el("div", { class: "notizen-inhalt", text: "Release-Notes werden geladen …" });
         const anzahl = (a.zwischenversionen || []).length;
         const ueberschrift =
           update && anzahl > 1
             ? `Was ist neu seit ${a.installed_version} (${anzahl} Versionen)`
             : `Was ist neu in ${a.latest_version}`;
-        const details = el(
-          "details",
-          { class: "notizen", open: update && !uebersprungen && !this._laeuft(st) },
-          el("summary", {}, el("ha-icon", { icon: "mdi:chevron-right" }), ueberschrift),
-          ziel
+        karte.append(
+          this._notizenBlock(ueberschrift, update && !uebersprungen && !this._laeuft(st), (ziel) =>
+            this._notizenEinsetzen(st, ziel)
+          )
         );
-        karte.append(details);
-        this._notizenEinsetzen(st, ziel);
+      }
+      if (a.installed_version && a.repo) {
+        karte.append(
+          this._notizenBlock(`Release-Notes der installierten Version ${a.installed_version}`, !neuer, (ziel) =>
+            this._installiertEinsetzen(st, ziel)
+          )
+        );
       }
 
       // Vor dem Update prüfen: neue Hauptversion, Anforderungen aus den Release-Notes aller Zwischenversionen
@@ -1117,8 +1189,32 @@
       }
     }
 
+    // Aufklappbarer Bereich mit Kasten; geladen wird erst, wenn er offen ist
+    _notizenBlock(titel, offen, laden) {
+      const { kasten, text } = scrollKasten();
+      text.append(el("span", { class: "neben", text: "Release-Notes werden geladen …" }));
+      const details = el(
+        "details",
+        { class: "notizen", open: offen },
+        el("summary", {}, el("ha-icon", { icon: "mdi:chevron-right" }), titel),
+        kasten
+      );
+      let geladen = false;
+      const pruefen = () => {
+        if (details.open && !geladen) {
+          geladen = true;
+          laden(text);
+        }
+      };
+      details.addEventListener("toggle", pruefen);
+      pruefen();
+      return details;
+    }
+
+    // Notizen der neuen Version (bzw. aller Versionen seit der installierten) – die Update-Entität liefert sie
     async _notizenEinsetzen(st, ziel) {
-      const schluessel = `${st.entity_id}@${st.attributes.latest_version}`;
+      const a = st.attributes;
+      const schluessel = `${st.entity_id}@${a.latest_version}`;
       if (!this._notizen.has(schluessel)) {
         this._notizen.set(
           schluessel,
@@ -1126,9 +1222,37 @@
         );
       }
       const [text, markdown] = await Promise.all([this._notizen.get(schluessel), markdownBereit()]);
+      if (!text) this._notizen.delete(schluessel); // beim nächsten Öffnen erneut versuchen
+      this._notizenZeigen(ziel, text, markdown, a.release_url);
+    }
+
+    // Notizen der installierten Version – liefert die Integration (portainer_updates/notizen_installiert)
+    async _installiertEinsetzen(st, ziel) {
+      const a = st.attributes;
+      const schluessel = `${st.entity_id}@installiert@${a.installed_version}`;
+      if (!this._notizen.has(schluessel)) {
+        this._notizen.set(
+          schluessel,
+          this._hass.callWS({ type: "portainer_updates/notizen_installiert", entity_id: st.entity_id }).catch(() => null)
+        );
+      }
+      const [release, markdown] = await Promise.all([this._notizen.get(schluessel), markdownBereit()]);
+      if (!release) this._notizen.delete(schluessel);
+      const link = (release && release.url) || (a.repo ? `https://github.com/${a.repo}/releases` : null);
+      this._notizenZeigen(ziel, release && release.notizen, markdown, link);
+    }
+
+    _notizenZeigen(ziel, text, markdown, link) {
       ziel.textContent = "";
       if (!text) {
-        ziel.append(el("span", { class: "neben", text: "Keine Release-Notes – der Link „auf GitHub“ führt zur Seite der Version." }));
+        ziel.append(
+          el(
+            "span",
+            { class: "neben" },
+            "Keine Release-Notes.",
+            link ? [" ", el("a", { href: link, target: "_blank", rel: "noreferrer", text: "Zur Version auf GitHub" })] : ""
+          )
+        );
       } else if (markdown) {
         const md = document.createElement("ha-markdown");
         md.breaks = true;

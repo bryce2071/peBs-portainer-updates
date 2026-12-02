@@ -651,3 +651,19 @@ def test_docker_socket() -> None:
     assert logik.docker_socket({"Mounts": [{"Source": "/volume1/docker/portainer", "Destination": "/data"}]}) == (
         "/var/run/docker.sock"
     )
+
+
+def test_release_zu_version_und_tag_kandidaten() -> None:
+    liste = [{"tag_name": "v3.5.2", "body": "neu"}, {"tag_name": "v3.5.1", "body": "alt"}, {"tag_name": "nightly"}]
+    assert logik.release_zu_version(liste, "3.5.1")["notizen"] == "alt"
+    assert logik.release_zu_version(liste, "v3.5.2")["tag"] == "v3.5.2"
+    assert logik.release_zu_version(liste, "3.4.0") is None
+    assert logik.release_zu_version(None, "3.5.1") is None
+    assert logik.release_zu_version(liste, None) is None
+
+    assert logik.tag_kandidaten("3.5.1", "3.5.1") == ["3.5.1", "v3.5.1"]
+    assert logik.tag_kandidaten("v3.31.0", "3.31.0") == ["v3.31.0", "3.31.0"]
+    assert logik.tag_kandidaten("latest", "2.1.0") == ["2.1.0", "v2.1.0"]
+    assert logik.tag_kandidaten(None, "2.1.0") == ["2.1.0", "v2.1.0"]
+    assert logik.tag_kandidaten("1.31.0-ls334", "1.31.0-ls334") == ["1.31.0-ls334", "v1.31.0-ls334"]
+    assert logik.tag_kandidaten("latest", None) == []

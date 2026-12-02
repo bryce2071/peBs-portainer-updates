@@ -467,3 +467,64 @@ async def test_portainer_aktualisiert_sich_selbst() -> None:
     # danach wieder normal abgeglichen: Portainer meldet die neue Version
     portainer = kern.data["apps"]["2_portainer"]
     assert portainer["installiert"] == "2.45.4" and not portainer["update"] and not entitaet.in_progress
+
+
+async def test_notizen_der_installierten_version() -> None:
+    nas = Nas()
+    nas.release_listen["Freika/dawarich"] = [gh("1.24.0", "neu"), gh("1.23.0", "## Aus der Liste")]
+    _, _, kern = kern_bauen(nas)
+    await kern.async_refresh()
+    anzahl = len(nas.github_anfragen())
+
+    # aktuell (Mealie 3.31.0 ist die neueste): aus der neuesten Version, ohne weitere Anfrage
+    mealie = await kern.installierte_notizen("2_mealie")
+    assert (mealie["version"], mealie["notizen"]) == ("3.31.0", "Mealie")
+    # Update da (Dawarich 1.23.0 → 1.24.0), 1.23.0 steht in der Liste der letzten Releases
+    dawarich = await kern.installierte_notizen("2_dawarich")
+    assert (dawarich["version"], dawarich["notizen"]) == ("1.23.0", "## Aus der Liste")
+    assert len(nas.github_anfragen()) == anzahl
+
+    # Paperless 3.5.1 steht in keiner Liste: gezielt nach dem Tag fragen – erst 3.5.1, dann v3.5.1 – und merken
+    nas.sitzung.antworten["/repos/paperless-ngx/paperless-ngx/releases/tags/v3.5.1"] = Antwort(
+        200, gh("v3.5.1", "## Alte Fixes")
+    )
+    paperless = await kern.installierte_notizen("2_paperlessngx")
+    assert (paperless["version"], paperless["notizen"]) == ("3.5.1", "## Alte Fixes")
+    assert paperless["url"] == "https://github.com/x/releases/tag/v3.5.1"
+    assert [a["url"].rsplit("/", 1)[1] for a in nas.github_anfragen("/releases/tags/")] == ["3.5.1", "v3.5.1"]
+    await kern.installierte_notizen("2_paperlessngx")
+    assert len(nas.github_anfragen("/releases/tags/")) == 2
+
+    # ohne Repo oder unbekannte App: nichts
+    assert await kern.installierte_notizen("2_eigenbau") is None
+    assert await kern.installierte_notizen("gibt_es_nicht") is None
+
+
+async def test_notizen_der_installierten_version_ohne_treffer_und_limit() -> None:
+    nas = Nas()
+    _, _, kern = kern_bauen(nas)
+    await kern.async_refresh()
+
+    # kein Release zu 3.5.1: None, gemerkt bis zum GitHub-Abstand
+    assert await kern.installierte_notizen("2_paperlessngx") is None
+    assert len(nas.github_anfragen("/releases/tags/")) == 2
+    UHR.vor(hours=1)
+    assert await kern.installierte_notizen("2_paperlessngx") is None
+    assert len(nas.github_anfragen("/releases/tags/")) == 2
+    UHR.vor(hours=6)
+
+    # Abfragelimit: nichts merken, bis zum genannten Zeitpunkt pausieren
+    reset = str(int(UHR.jetzt.timestamp()) + 3600)
+    nas.sitzung.antworten["/repos/paperless-ngx/paperless-ngx/releases/tags/3.5.1"] = Antwort(
+        403, {"message": "rate limit"}, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}
+    )
+    assert await kern.installierte_notizen("2_paperlessngx") is None
+    anzahl = len(nas.github_anfragen("/releases/tags/"))
+    assert await kern.installierte_notizen("2_paperlessngx") is None
+    assert len(nas.github_anfragen("/releases/tags/")) == anzahl
+    UHR.vor(hours=2)
+    del nas.sitzung.antworten["/repos/paperless-ngx/paperless-ngx/releases/tags/3.5.1"]
+    nas.sitzung.antworten["/repos/paperless-ngx/paperless-ngx/releases/tags/v3.5.1"] = Antwort(
+        200, gh("v3.5.1", "jetzt da")
+    )
+    assert (await kern.installierte_notizen("2_paperlessngx"))["notizen"] == "jetzt da"

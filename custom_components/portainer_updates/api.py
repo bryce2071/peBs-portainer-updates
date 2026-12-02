@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from typing import Any
+from urllib.parse import quote
 
 import aiohttp
 
@@ -510,3 +511,7 @@ class GitHubApi:
     async def releases(self, repo: str, etag: str | None = None) -> GitHubAntwort:
         """Die letzten Releases – für die Notizen und Abhängigkeiten aller Zwischenversionen."""
         return await self._holen(f"/repos/{repo}/releases?per_page=50", etag)
+
+    async def release_zu_tag(self, repo: str, tag: str) -> GitHubAntwort:
+        """Ein bestimmtes Release über seinen Tag – für die Notizen der installierten Version."""
+        return await self._holen(f"/repos/{repo}/releases/tags/{quote(tag, safe='')}")

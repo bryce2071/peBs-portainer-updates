@@ -14,9 +14,10 @@ Aufbau
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import voluptuous as vol
-from homeassistant.components import frontend
+from homeassistant.components import frontend, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
@@ -65,6 +66,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             warten=False,
         )
 
+    websocket_api.async_register_command(hass, _ws_notizen_installiert)
     hass.services.async_register(DOMAIN, DIENST_PRUEFEN, _pruefen, schema=vol.Schema({}))
     hass.services.async_register(
         DOMAIN,
@@ -80,6 +82,27 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ),
     )
     return True
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/notizen_installiert", vol.Required("entity_id"): cv.entity_id}
+)
+@websocket_api.async_response
+async def _ws_notizen_installiert(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Release-Notes der installierten Version einer App – für die Karte (null, wenn es keine gibt)."""
+    eintrag_reg = er.async_get(hass).async_get(msg["entity_id"])
+    eintrag = (
+        hass.config_entries.async_get_entry(eintrag_reg.config_entry_id)
+        if eintrag_reg is not None and eintrag_reg.platform == DOMAIN and eintrag_reg.config_entry_id
+        else None
+    )
+    if eintrag is None or eintrag.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Keine App von peBs Portainer-Updates")
+        return
+    app_id = str(eintrag_reg.unique_id).removeprefix(f"{eintrag.entry_id}_")
+    connection.send_result(msg["id"], await eintrag.runtime_data.installierte_notizen(app_id))
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: PortainerUpdatesConfigEntry) -> bool:
