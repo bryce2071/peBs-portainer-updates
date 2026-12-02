@@ -82,6 +82,7 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         self._hub: dict[str, dict[str, Any]] = {}  # je Image-Repository: wert, geholt
         self.laeufe: dict[str, dict[str, Any]] = {}  # je App: Fortschritt bzw. Ergebnis des letzten Updates
         self._installation: asyncio.Task[Any] | None = None
+        self._aktiv: Installation | PortainerInstallation | None = None  # für die Antwort auf eine Rückfrage
         self.schlafen = asyncio.sleep  # Pausen zwischen den Prüfungen während eines Updates (in Tests austauschbar)
         self.start_optionen = deepcopy(dict(entry.options))
 
@@ -152,6 +153,7 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         logik.gestoppte_behalten(apps, (self.data or {}).get("apps") or {}, stack_ids, self._laufende_apps())
         logik.portainer_version_einsetzen(apps, await self.portainer.version())
         repos = {a["repo"] for a in apps.values() if a.get("repo") and not a.get("ausgeblendet")}
+        erzwingen = self._erzwingen
         try:
             await self._github_holen(repos)
         finally:
@@ -169,9 +171,10 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
             app["stack_id"] = stack_ids.get(stack) if app.get("stack") else None
 
         aktiv = [a for a in apps.values() if not a.get("ausgeblendet")]
-        await self._zwischen_holen([a for a in aktiv if a.get("update")])
+        await self._zwischen_holen([a for a in aktiv if a.get("update")], erzwingen)
         await self._hub_holen(aktiv)
         hauptversionen = {k: v.get("wert") for k, v in self._hub.items()}
+        hub_tags = {k: v.get("tags") for k, v in self._hub.items()}
         for app in apps.values():
             zwischen: list[dict[str, Any]] = []
             app["zwischen_unvollstaendig"] = False
@@ -189,19 +192,30 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
                 app.get("update") and logik.ist_hauptversionssprung(app.get("installiert"), app.get("neueste"))
             )
             logik.begleiter_bewerten(app.get("weitere") or [], hauptversionen, app.get("image"))
+            # Was die Release-Notes von Datenbank, Redis & Co. verlangen – gegen die laufenden Begleiter geprüft
+            app["begleiter_pruefung"] = (
+                logik.begleiter_pruefen(pruefen, app.get("weitere") or []) if app.get("update") else []
+            )
+            logik.begleiter_planen(app["begleiter_pruefung"], hub_tags)
             logik.install_planen(app, self.dsm_bereit)
         self._laeufe_aufraeumen()
         return {"apps": apps, "geprueft": dt_util.utcnow().isoformat(), "vollstaendig": vollstaendig}
 
-    async def _zwischen_holen(self, apps: list[dict[str, Any]]) -> None:
+    async def _zwischen_holen(self, apps: list[dict[str, Any]], erzwingen: bool = False) -> None:
         """Release-Listen der Apps mit Update (für Notizen und Abhängigkeiten aller Zwischenversionen)."""
         jetzt = dt_util.utcnow()
         if self._github_pause_bis and jetzt < self._github_pause_bis:
             return
         for repo in sorted({a["repo"] for a in apps if a.get("repo")}):
             alt = self._release_listen.get(repo)
-            if alt and not self._erzwingen and jetzt - alt["geholt"] < self._github_abstand:
-                continue
+            if alt and not erzwingen and jetzt - alt["geholt"] < self._github_abstand:
+                # noch frisch – außer die neueste Version fehlt darin (gerade erschienen): dann gleich nachholen,
+                # sonst fehlten ihre Notizen und Anforderungen bis zur nächsten Abfrage
+                daten = alt.get("daten")
+                neueste = {a.get("neueste") for a in apps if a.get("repo") == repo}
+                vorhanden = {r["version"] for r in map(logik.release_auswerten, daten or []) if r}
+                if not isinstance(daten, list) or neueste <= vorhanden:
+                    continue
             antwort = await self.github.releases(repo, alt.get("etag") if alt else None)
             if antwort.status == 304 and alt:
                 alt["geholt"] = jetzt
@@ -228,8 +242,13 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
             alt = self._hub.get(repo)
             if alt and jetzt - alt["geholt"] < abstand:
                 continue
-            wert = await self.hub.hauptversion(repo)
-            self._hub[repo] = {"wert": wert if wert is not None else (alt or {}).get("wert"), "geholt": jetzt}
+            tags = await self.hub.tags(repo)
+            wert = logik.hoechste_hauptversion(tags)
+            self._hub[repo] = {
+                "wert": wert if wert is not None else (alt or {}).get("wert"),
+                "tags": tags if tags is not None else (alt or {}).get("tags"),
+                "geholt": jetzt,
+            }
 
     def _laeufe_aufraeumen(self) -> None:
         grenze = dt_util.utcnow() - timedelta(hours=LAUF_ANZEIGEN_H)
@@ -251,7 +270,7 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     def _laufende_apps(self) -> set[str]:
-        return {app_id for app_id, lauf in self.laeufe.items() if lauf.get("status") == "laeuft"}
+        return {app_id for app_id, lauf in self.laeufe.items() if lauf.get("status") in ("laeuft", "wartet")}
 
     def lauf(self, app_id: str) -> dict[str, Any] | None:
         """Kopie – das Original ändert sich während des Updates, der Zustand in HA muss den alten Stand behalten."""
@@ -265,6 +284,7 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         snapshot: bool = True,
         bestaetigt: bool = False,
         warten: bool = True,
+        begleiter_uebergehen: bool = False,
     ) -> None:
         """Update (oder feste Version) für eine App starten – mit den Sicherungen aus der Karte."""
         if self.installation_laeuft:
@@ -280,10 +300,15 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
             )
         if app.get("hauptversionssprung") and not bestaetigt:
             raise HomeAssistantError("Das ist eine neue Hauptversion – bitte in der Karte prüfen und bestätigen.")
-        if any(f.get("sperrt") for f in app.get("abhaengigkeiten") or []) and not bestaetigt:
+        if app.get("install_sperre") and not begleiter_uebergehen:
             raise HomeAssistantError(
-                "Die Release-Notes nennen Anforderungen an Datenbank oder Begleiter – bitte in der Karte prüfen "
-                "und bestätigen."
+                f"{app['install_sperre']} Wer sicher ist, dass es nicht nötig ist, kann die Sperre in der Karte "
+                "bewusst übergehen."
+            )
+        if any(b.get("ergebnis") == "unklar" for b in app.get("begleiter_pruefung") or []) and not bestaetigt:
+            raise HomeAssistantError(
+                "Die Release-Notes nennen Anforderungen an Datenbank & Co., die sich nicht sicher prüfen ließen – "
+                "bitte in der Karte prüfen und bestätigen."
             )
         braucht_snapshot = snapshot and app.get("install_aktion") in ("update", "portainer")
         if braucht_snapshot and not self.dsm_bereit:
@@ -313,6 +338,7 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
                 schlafen=self.schlafen,
             )
         self.laeufe[app_id] = installation.lauf
+        self._aktiv = installation
         self.async_update_listeners()
         self._installation = self.hass.async_create_background_task(
             self._installation_ausfuehren(installation), f"portainer_updates installieren {app_id}"
@@ -320,8 +346,19 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         if warten:
             await self._installation
 
+    def antworten(self, app_id: str, fortsetzen: bool) -> None:
+        """Antwort auf die Rückfrage eines laufenden Updates (Snapshot ging nicht): fortsetzen oder abbrechen."""
+        aktiv = self._aktiv
+        if aktiv is None or aktiv.lauf.get("app_id") != app_id or not aktiv.antworten(fortsetzen):
+            raise HomeAssistantError("Für diese App wartet gerade keine Frage.")
+        self.async_update_listeners()
+
     async def _installation_ausfuehren(self, installation: Installation | PortainerInstallation) -> None:
-        lauf = await installation.ausfuehren()
+        try:
+            lauf = await installation.ausfuehren()
+        finally:
+            if self._aktiv is installation:
+                self._aktiv = None
         if lauf.get("status") == "fehler":
             _LOGGER.warning("Update von %s abgebrochen: %s", lauf.get("name"), lauf.get("meldung"))
         else:

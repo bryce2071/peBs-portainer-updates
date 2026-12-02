@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import re
 from typing import Any
 
@@ -132,12 +133,23 @@ def app(**werte: Any) -> dict[str, Any]:
 
 
 class Lauf:
-    def __init__(self, portainer: Portainer, dsm: Dsm | None, snapshot: bool = True, **werte: Any) -> None:
+    def __init__(
+        self, portainer: Portainer, dsm: Dsm | None, snapshot: bool = True, antwort: bool | None = None, **werte: Any
+    ) -> None:
         self.meldungen: list[dict[str, Any]] = []
         self.pausen: list[float] = []
+        self.fragen: list[dict[str, Any]] = []  # Rückfragen, wie die Karte sie sieht
+        self.beim_fragen: list[str] = []  # was Portainer zum Zeitpunkt der Frage zuletzt tat
 
         async def schlafen(sekunden: float) -> None:
             self.pausen.append(sekunden)
+            lauf = self.installation.lauf
+            if lauf["status"] == "wartet":
+                if not self.fragen or self.fragen[-1] != lauf["frage"]:
+                    self.fragen.append(dict(lauf["frage"]))
+                    self.beim_fragen.append(portainer.protokoll[-1] if portainer.protokoll else "")
+                if antwort is not None:
+                    assert self.installation.antworten(antwort)
 
         self.installation = Installation(
             app=app(**werte),
@@ -220,22 +232,53 @@ async def test_laden_fehlgeschlagen_nichts_geaendert() -> None:
     assert dsm.protokoll == ["anmelden", "verfuegbar", "abmelden"]  # trotzdem sauber abgemeldet
 
 
-async def test_dsm_anmeldung_vorab_abgelehnt() -> None:
+async def test_dsm_anmeldung_vorab_abgelehnt_ohne_antwort_abgebrochen() -> None:
     portainer, dsm = Portainer(), Dsm()
     dsm.fehler["anmelden"] = [DsmAnmeldungFehler("die DSM verlangt den 2-Faktor-Code", 403)]
-    lauf = await Lauf(portainer, dsm).ausfuehren()
-    assert lauf["status"] == "fehler" and status(lauf)["pruefen"] == "fehler"
-    assert lauf["meldung"].startswith("Anmeldung an der DSM: die DSM verlangt den 2-Faktor-Code – bitte in den")
+    lauf_ = Lauf(portainer, dsm)
+    lauf = await lauf_.ausfuehren()
+    # erst gefragt – mit Grund und dem, was zu tun ist –, dann nach 15 Minuten ohne Antwort abgebrochen
+    grund = (
+        "Die DSM lehnt die Anmeldung ab: die DSM verlangt den 2-Faktor-Code – in den Optionen der Integration mit "
+        "dem aktuellen 2-Faktor-Code neu anmelden"
+    )
+    assert [(f["art"], f["grund"]) for f in lauf_.fragen] == [("snapshot", grund)]
+    assert lauf_.fragen[0]["bis"] == (UHR.jetzt + timedelta(minutes=15)).isoformat()
+    assert len(lauf_.pausen) == 180  # 15 Minuten im Takt von 5 Sekunden
+    assert lauf["status"] == "fehler" and status(lauf)["pruefen"] == "fehler" and lauf["frage"] is None
+    assert lauf["meldung"] == (
+        f"Abgebrochen, weil der Snapshot nicht ging ({grund}) und 15 Minuten keine Antwort kam. "
+        "Es wurde nichts geändert, die App läuft wie bisher."
+    )
     assert "stoppen" not in portainer.protokoll and dsm.protokoll == ["anmelden"]  # kein zweiter Versuch
 
 
-async def test_snapshot_paket_fehlt() -> None:
+async def test_snapshot_paket_fehlt_abgebrochen() -> None:
     portainer, dsm = Portainer(), Dsm()
     dsm.fehler["verfuegbar"] = [DsmFehler("Die DSM kennt SYNO.Core.Share.Snapshot nicht")]
-    lauf = await Lauf(portainer, dsm).ausfuehren()
+    lauf = await Lauf(portainer, dsm, antwort=False).ausfuehren()
     assert lauf["status"] == "fehler"
-    assert lauf["meldung"].startswith("DSM: Die DSM kennt SYNO.Core.Share.Snapshot nicht.")
+    assert lauf["meldung"].startswith(
+        "Abgebrochen, weil der Snapshot nicht ging: Die DSM kennt SYNO.Core.Share.Snapshot nicht."
+    )
     assert "stoppen" not in portainer.protokoll and dsm.protokoll[-1] == "abmelden"
+
+
+async def test_dsm_nicht_erreichbar_ohne_snapshot_fortgesetzt() -> None:
+    portainer, dsm = Portainer(), Dsm()
+    dsm.fehler["anmelden"] = [DsmFehler("DSM nicht erreichbar (keine Verbindung)")]
+    lauf_ = Lauf(portainer, dsm, antwort=True)
+    lauf = await lauf_.ausfuehren()
+    assert [f["grund"] for f in lauf_.fragen] == ["DSM nicht erreichbar (keine Verbindung)"]
+    assert lauf["status"] == "fertig" and lauf["ohne_snapshot"] == "DSM nicht erreichbar (keine Verbindung)"
+    schritt = next(s for s in lauf["schritte"] if s["id"] == "snapshot")
+    assert schritt == {
+        "id": "snapshot",
+        "text": "Snapshot – ausgelassen, auf deinen Wunsch ohne Snapshot (DSM nicht erreichbar (keine Verbindung))",
+        "status": "uebersprungen",
+    }
+    assert lauf["snapshots"] == [] and portainer.datei.count("freikin/dawarich:1.24.0") == 2
+    assert dsm.protokoll == ["anmelden"]
 
 
 async def test_snapshot_sitzung_abgelaufen_einmal_neu_anmelden() -> None:
@@ -246,14 +289,58 @@ async def test_snapshot_sitzung_abgelaufen_einmal_neu_anmelden() -> None:
     assert dsm.protokoll == ["anmelden", "verfuegbar", "snapshot docker", "anmelden", "snapshot docker", "abmelden"]
 
 
-async def test_snapshot_fehlgeschlagen_stack_wieder_gestartet() -> None:
+async def test_snapshot_fehlgeschlagen_abgebrochen() -> None:
     portainer, dsm = Portainer(), Dsm()
     dsm.fehler["snapshot docker"] = [DsmFehler("Snapshot abgelehnt (Fehler 3300)", 3300)]
-    lauf = await Lauf(portainer, dsm).ausfuehren()
+    lauf_ = Lauf(portainer, dsm, antwort=False)
+    lauf = await lauf_.ausfuehren()
+    # während der Frage läuft die App wieder (alte Version)
+    assert lauf_.beim_fragen == ["starten"]
     assert lauf["status"] == "fehler" and status(lauf)["snapshot"] == "fehler"
     assert portainer.protokoll[-1] == "starten" and portainer.laeuft
-    assert lauf["meldung"].endswith("Es wurde nichts geändert, die App läuft wie bisher.")
+    assert lauf["meldung"] == (
+        "Abgebrochen, weil der Snapshot nicht ging: Snapshot abgelehnt (Fehler 3300). "
+        "Es wurde nichts geändert, die App läuft wie bisher."
+    )
     assert portainer.datei == STACK_DATEI
+
+
+async def test_snapshot_fehlgeschlagen_ohne_snapshot_fortgesetzt() -> None:
+    portainer, dsm = Portainer(), Dsm()
+    dsm.fehler["snapshot docker"] = [DsmFehler("Snapshot abgelehnt (Fehler 3300)", 3300)]
+    lauf_ = Lauf(portainer, dsm, antwort=True)
+    lauf = await lauf_.ausfuehren()
+    assert lauf["status"] == "fertig" and lauf["ohne_snapshot"] == "Snapshot abgelehnt (Fehler 3300)"
+    assert status(lauf)["snapshot"] == "uebersprungen"
+    # gestoppt → für die Frage wieder gestartet → nach „fortsetzen“ erneut gestoppt → aktualisiert
+    assert portainer.protokoll[3:10] == [
+        "laden freikin/dawarich:1.24.0",
+        "stoppen",
+        "container",
+        "starten",
+        "stoppen",
+        "container",
+        "aktualisieren",
+    ]
+    assert portainer.datei.count("freikin/dawarich:1.24.0") == 2
+    assert dsm.protokoll == ["anmelden", "verfuegbar", "snapshot docker", "abmelden"]
+
+
+async def test_begleiter_werden_mit_umgestellt() -> None:
+    datei = STACK_DATEI + "  dawarich_redis:\n    image: redis:7.0-alpine\n"
+    portainer, dsm = Portainer(datei), Dsm()
+    begleiter = [{"container": "dawarich_redis", "name": "Redis", "alt": "redis:7.0-alpine", "neu": "redis:7.4-alpine"}]
+    lauf = await Lauf(portainer, dsm, install_begleiter=begleiter).ausfuehren()
+    assert lauf["status"] == "fertig" and lauf["begleiter"] == begleiter
+    assert "laden redis:7.4-alpine" in portainer.protokoll
+    assert "image: redis:7.4-alpine" in portainer.datei and "redis:7.0-alpine" not in portainer.datei
+    assert "postgis/postgis:17-3.5-alpine" in portainer.datei  # die Datenbank bleibt
+
+    # steht die Zeile des Begleiters nicht so in der Datei: vorab abgebrochen, nichts geändert
+    portainer = Portainer()
+    lauf = await Lauf(portainer, Dsm(), install_begleiter=begleiter).ausfuehren()
+    assert lauf["status"] == "fehler" and "redis:7.0-alpine" in lauf["meldung"]
+    assert portainer.datei == STACK_DATEI and "stoppen" not in portainer.protokoll
 
 
 async def test_ohne_snapshot() -> None:

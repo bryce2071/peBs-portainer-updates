@@ -9,7 +9,13 @@ Ablauf beim Update:
 5. Neue Version in die Stack-Datei eintragen und starten („Update the stack“)
 6. Warten, bis alle Container laufen (und gesund sind) und die App das neue Image hat
 
-Begleiter (Datenbank, Redis …) werden nicht angefasst – genau wie beim Update von Hand.
+Begleiter (Datenbank, Redis …) bleiben, wie sie sind – außer die Release-Notes verlangen eine neuere Version von
+Redis & Co.: dann stellt das Update deren Image-Zeile mit um (install_begleiter). Muss eine Datenbank neuer sein, ist
+das Update gesperrt (siehe logik.begleiter_einplanen).
+
+Geht der Snapshot nicht (DSM nicht erreichbar, Anmeldung abgelehnt, Snapshot abgelehnt …), hält das Update an und
+fragt: ohne Snapshot fortsetzen oder abbrechen. Die App läuft solange mit der alten Version. Ohne Antwort wird nach
+15 Minuten abgebrochen.
 Beim Festschreiben (läuft mit latest → genau diese Version fest eintragen) entfallen Stoppen und Snapshot.
 Geht vor Schritt 5 etwas schief, startet die App wieder mit der alten Version. Ab Schritt 5 steht im Ergebnis der
 Rückweg (alte Image-Zeile, Snapshot); Daten zurückholen bleibt Handarbeit.
@@ -25,7 +31,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
 import re
 import secrets
@@ -61,6 +67,7 @@ SCHRITTE_PORTAINER = (
     ("aufraeumen", "Aufräumen"),
 )
 STACK_INAKTIV = 2
+RUECKFRAGE_S = 900  # so lange wartet eine Rückfrage auf Antwort, dann wird abgebrochen
 DSM_SITZUNG_WEG = (106, 107, 119)  # Sitzung abgelaufen, unterbrochen oder ungültig → einmal neu anmelden
 HELFER_LABEL = "pebs.portainer-updates.helfer"
 
@@ -85,6 +92,7 @@ class _Ablauf:
         schlafen: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         start_zeit_s: float = 900,
         takt_s: float = 5,
+        rueckfrage_s: float = RUECKFRAGE_S,
     ) -> None:
         self.app = app
         self.portainer = portainer
@@ -95,6 +103,8 @@ class _Ablauf:
         self._schlafen = schlafen
         self._start_zeit_s = start_zeit_s
         self._takt_s = takt_s
+        self._rueckfrage_s = rueckfrage_s
+        self._antwort: bool | None = None
         self._geaendert = False
         self._angemeldet = False
         self.lauf: dict[str, Any] = {
@@ -109,6 +119,9 @@ class _Ablauf:
             "meldung": "",
             "rueckweg": None,
             "snapshots": [],
+            "frage": None,  # Rückfrage, während das Update wartet (status „wartet“)
+            "ohne_snapshot": None,  # Grund, wenn auf Wunsch ohne Snapshot weitergemacht wurde
+            "begleiter": list(app.get("install_begleiter") or []),
             "prozent": 0,
             "start": jetzt().isoformat(),
             "ende": None,
@@ -179,26 +192,107 @@ class _Ablauf:
     async def _nach_fehler(self, meldung: str) -> str:
         return meldung
 
+    # ---------- Rückfrage, wenn der Snapshot nicht geht ----------
+
+    def antworten(self, fortsetzen: bool) -> bool:
+        """Antwort aus der Karte: ohne Snapshot fortsetzen (True) oder abbrechen. False, wenn nichts gefragt ist."""
+        if self.lauf.get("status") != "wartet":
+            return False
+        self._antwort = bool(fortsetzen)
+        return True
+
+    @staticmethod
+    def _dsm_grund(err: DsmFehler) -> str:
+        """Verständlicher Grund, warum der Snapshot nicht ging – mit dem, was zu tun ist."""
+        if isinstance(err, DsmAnmeldungFehler):
+            grund = f"Die DSM lehnt die Anmeldung ab: {err}"
+            if err.code == 400:
+                grund += " – Benutzer und Passwort in den Optionen der Integration prüfen"
+            elif err.code in (403, 404):
+                grund += " – in den Optionen der Integration mit dem aktuellen 2-Faktor-Code neu anmelden"
+            elif err.code == 407:
+                grund += " – in der DSM unter Sicherheit → Schutz die Adresse von Home Assistant freigeben"
+            elif err.code in (408, 409, 410):
+                grund += " – das Passwort in der DSM ändern und in den Optionen der Integration eintragen"
+            return grund
+        return str(err)
+
+    async def _rueckfrage(self, grund: str) -> None:
+        """Anhalten und fragen: ohne Snapshot fortsetzen oder abbrechen. Ohne Antwort wird abgebrochen."""
+        bis = self._jetzt() + timedelta(seconds=self._rueckfrage_s)
+        self._antwort = None
+        self.lauf["status"] = "wartet"
+        self.lauf["frage"] = {"art": "snapshot", "grund": grund, "bis": bis.isoformat()}
+        self._melden()
+        for _ in range(max(1, int(self._rueckfrage_s / self._takt_s))):
+            if self._antwort is not None:
+                break
+            await self._schlafen(self._takt_s)
+        antwort, self._antwort = self._antwort, None
+        self.lauf["status"] = "laeuft"
+        self.lauf["frage"] = None
+        if antwort:
+            self.snapshot = False
+            self.lauf["ohne_snapshot"] = grund
+            self._melden()
+            return
+        if antwort is False:
+            raise Abbruch(f"Abgebrochen, weil der Snapshot nicht ging: {grund}.")
+        minuten = round(self._rueckfrage_s / 60)
+        raise Abbruch(f"Abgebrochen, weil der Snapshot nicht ging ({grund}) und {minuten} Minuten keine Antwort kam.")
+
+    async def _vor_rueckfrage(self) -> None:
+        """Vor dem Warten auf die Antwort (die App soll solange laufen)."""
+
+    async def _nach_rueckfrage(self) -> None:
+        """Nach „ohne Snapshot fortsetzen“ – wieder so weit wie vor der Frage."""
+
+    # ---------- DSM und Snapshot ----------
+
     async def _dsm_vorbereiten(self, freigaben: list[str], ohne_freigabe: str) -> None:
-        """Vorab: Zugang zur DSM und Snapshot-Schnittstelle prüfen – bevor irgendetwas angehalten wird."""
+        """Vorab: Zugang zur DSM und Snapshot-Schnittstelle prüfen – bevor irgendetwas angehalten wird.
+
+        Geht es nicht, wird gefragt (ohne Snapshot fortsetzen oder abbrechen)."""
         if not self.snapshot:
             return
+        grund: str | None = None
         if self.dsm is None:
-            raise Abbruch("Für den Snapshot fehlt der Zugang zur DSM (Optionen der Integration).")
-        if not freigaben:
-            raise Abbruch(f"{ohne_freigabe} – ein Snapshot ist nicht möglich. Ohne Snapshot starten?")
-        self._setzen("pruefen", "laeuft", "Vorab prüfen – Anmeldung an der DSM")
-        await self.dsm.anmelden()
-        self._angemeldet = True
-        await self.dsm.snapshot_verfuegbar()
+            grund = "Für den Snapshot fehlt der Zugang zur DSM (Optionen der Integration)"
+        elif not freigaben:
+            grund = f"{ohne_freigabe} – ein Snapshot ist nicht möglich"
+        else:
+            self._setzen("pruefen", "laeuft", "Vorab prüfen – Anmeldung an der DSM")
+            try:
+                await self.dsm.anmelden()
+                self._angemeldet = True
+                await self.dsm.snapshot_verfuegbar()
+            except DsmFehler as err:
+                grund = self._dsm_grund(err)
+        if grund is not None:
+            self._setzen("pruefen", "laeuft", "Vorab prüfen – Snapshot nicht möglich, wartet auf deine Entscheidung")
+            await self._rueckfrage(grund)
+            await self._dsm_abmelden()
 
     async def _snapshot_schritt(self, freigaben: list[str], nicht_noetig: bool = False) -> None:
         if not self.snapshot:
-            text = "Snapshot – nicht nötig" if nicht_noetig else "Snapshot – übersprungen (abgewählt)"
+            if self.lauf.get("ohne_snapshot"):
+                text = f"Snapshot – ausgelassen, auf deinen Wunsch ohne Snapshot ({self.lauf['ohne_snapshot']})"
+            else:
+                text = "Snapshot – nicht nötig" if nicht_noetig else "Snapshot – übersprungen (abgewählt)"
             self._setzen("snapshot", "uebersprungen", text)
             return
         self._setzen("snapshot", "laeuft", f"Snapshot von {', '.join(freigaben)}")
-        await self._snapshot(freigaben)
+        try:
+            await self._snapshot(freigaben)
+        except DsmFehler as err:
+            grund = self._dsm_grund(err)
+            self._setzen("snapshot", "laeuft", "Snapshot fehlgeschlagen – wartet auf deine Entscheidung")
+            await self._vor_rueckfrage()
+            await self._rueckfrage(grund)
+            await self._dsm_abmelden()
+            await self._nach_rueckfrage()
+            self._setzen("snapshot", "uebersprungen", f"Snapshot – fehlgeschlagen, auf deinen Wunsch ohne ({grund})")
+            return
         self._setzen("snapshot", "fertig", f"Snapshot von {', '.join(freigaben)} angelegt")
 
     async def _snapshot(self, freigaben: list[str]) -> None:
@@ -242,6 +336,7 @@ class Installation(_Ablauf):
         stopp_zeit_s: float = 180,
         start_zeit_s: float = 900,
         takt_s: float = 5,
+        rueckfrage_s: float = RUECKFRAGE_S,
     ) -> None:
         self.festschreiben = app.get("install_aktion") == "festschreiben"
         super().__init__(
@@ -254,9 +349,11 @@ class Installation(_Ablauf):
             schlafen,
             start_zeit_s,
             takt_s,
+            rueckfrage_s,
         )
         self._stopp_zeit_s = stopp_zeit_s
         self._gestoppt = False
+        self._wieder_stoppen = False
         if self.festschreiben:
             self.lauf["schritte"][4]["text"] = "Feste Version eintragen und starten"
 
@@ -278,15 +375,23 @@ class Installation(_Ablauf):
         neue_datei, anzahl = logik.image_ersetzen(datei, altes, neues)
         if anzahl == 0:
             raise Abbruch(f"Die Zeile „image: {altes}“ steht so nicht in der Stack-Datei.")
+        # Begleiter, die laut Release-Notes neuer sein müssen (Redis & Co.), mit umstellen
+        for b in self.lauf["begleiter"]:
+            neue_datei, anzahl = logik.image_ersetzen(neue_datei, b["alt"], b["neu"])
+            if anzahl == 0:
+                raise Abbruch(f"Die Zeile „image: {b['alt']}“ ({b.get('container')}) steht so nicht in der Stack-Datei.")
         container = await self.portainer.stack_container(umgebung, projekt)
         freigaben = logik.freigaben_aus_mounts(container)
         await self._dsm_vorbereiten(freigaben, "Die App speichert nichts in einem freigegebenen Ordner")
         self._setzen("pruefen", "fertig", "Vorab prüfen")
 
-        # 2. Neues Image laden (die App läuft noch)
-        self._setzen("laden", "laeuft", f"Neues Image laden ({neues})")
-        await self.portainer.image_laden(umgebung, neues)
-        self._setzen("laden", "fertig", f"Neues Image geladen ({neues})")
+        # 2. Neue Images laden (die App läuft noch)
+        images = [neues] + [b["neu"] for b in self.lauf["begleiter"]]
+        for nummer, image in enumerate(images, 1):
+            zaehler = f"{nummer}/{len(images)}: " if len(images) > 1 else ""
+            self._setzen("laden", "laeuft", f"Neues Image laden ({zaehler}{image})")
+            await self.portainer.image_laden(umgebung, image)
+        self._setzen("laden", "fertig", f"Neue Images geladen ({', '.join(images)})" if len(images) > 1 else f"Neues Image geladen ({neues})")
 
         # 3. Stack stoppen
         if self.festschreiben:
@@ -348,12 +453,29 @@ class Installation(_Ablauf):
             meldung += " Es wurde nichts geändert, die App läuft wie bisher."
         if self._geaendert:
             snapshot = ", ".join(self.lauf["snapshots"]) or "keiner angelegt"
+            alte = " und ".join(f"„{i}“" for i in [self.app.get("image")] + [b["alt"] for b in self.lauf["begleiter"]])
             self.lauf["rueckweg"] = (
-                f"Zurück: im Stack-Editor wieder „{self.app.get('image')}“ eintragen und „Update the stack“. Hat die "
+                f"Zurück: im Stack-Editor wieder {alte} eintragen und „Update the stack“. Hat die "
                 "neue Version die Datenbank schon umgebaut, vorher den App-Ordner aus dem Snapshot zurückholen "
                 f"({snapshot})."
             )
         return meldung
+
+    async def _vor_rueckfrage(self) -> None:
+        """Während auf die Antwort gewartet wird, läuft die App wieder (mit der alten Version)."""
+        self._wieder_stoppen = self._gestoppt
+        if self._gestoppt:
+            await self.portainer.stack_starten(self.app.get("stack_id"), self.app.get("umgebung_id"))
+            self._gestoppt = False
+
+    async def _nach_rueckfrage(self) -> None:
+        """Ohne Snapshot weiter: den Stack wieder stoppen, wie vor der Frage."""
+        if self._wieder_stoppen:
+            self._wieder_stoppen = False
+            self._setzen("snapshot", "laeuft", "Ohne Snapshot weiter – Stack wieder stoppen")
+            self._gestoppt = True
+            await self.portainer.stack_stoppen(self.app.get("stack_id"), self.app.get("umgebung_id"))
+            await self._warten_bis_gestoppt(self.app.get("umgebung_id"), str(self.app.get("stack") or ""))
 
     async def _warten_bis_gestoppt(self, umgebung: Any, projekt: str) -> None:
         versuche = max(1, int(self._stopp_zeit_s / self._takt_s))
@@ -417,8 +539,9 @@ class PortainerInstallation(_Ablauf):
         schlafen: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         start_zeit_s: float = 600,
         takt_s: float = 5,
+        rueckfrage_s: float = RUECKFRAGE_S,
     ) -> None:
-        super().__init__(app, portainer, dsm, snapshot, melden, jetzt, schlafen, start_zeit_s, takt_s)
+        super().__init__(app, portainer, dsm, snapshot, melden, jetzt, schlafen, start_zeit_s, takt_s, rueckfrage_s)
         self.hub = hub
         self.updater: str | None = None
         self._helfer: str | None = None

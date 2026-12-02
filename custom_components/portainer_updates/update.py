@@ -37,6 +37,9 @@ _NICHT_SPEICHERN = frozenset(
         "zwischenversionen",
         "lauf",
         "install_grund",
+        "begleiter_pruefung",
+        "install_begleiter",
+        "install_sperre",
     }
 )
 
@@ -142,12 +145,12 @@ class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
     @property
     def in_progress(self) -> bool:
         lauf = self.coordinator.lauf(self._app_id)
-        return bool(lauf and lauf.get("status") == "laeuft")
+        return bool(lauf and lauf.get("status") in ("laeuft", "wartet"))
 
     @property
     def update_percentage(self) -> int | None:
         lauf = self.coordinator.lauf(self._app_id)
-        return int(lauf.get("prozent") or 0) if lauf and lauf.get("status") == "laeuft" else None
+        return int(lauf.get("prozent") or 0) if lauf and lauf.get("status") in ("laeuft", "wartet") else None
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         """Aus Einstellungen → Updates: startet das Update im Hintergrund (Fortschritt über in_progress)."""
@@ -200,6 +203,9 @@ class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
             "snapshot_bereit": app.get("snapshot_bereit"),
             "hauptversionssprung": app.get("hauptversionssprung"),
             "abhaengigkeiten": app.get("abhaengigkeiten"),
+            "begleiter_pruefung": app.get("begleiter_pruefung"),
+            "install_begleiter": app.get("install_begleiter"),
+            "install_sperre": app.get("install_sperre"),
             "zwischenversionen": app.get("zwischenversionen"),
             "zwischen_unvollstaendig": app.get("zwischen_unvollstaendig"),
             "lauf": self.coordinator.lauf(self._app_id),

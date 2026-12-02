@@ -11,8 +11,11 @@
  * blau = Update verfügbar, magenta = neue Hauptversion (z. B. 3.x → 4.0).
  *
  * Installieren: Knopf „Update starten“ (bzw. „Feste Version eintragen“) mit Rückfrage direkt im Bereich – Snapshot ja/nein,
- * bei neuer Hauptversion oder Anforderungen an Datenbank & Co. ein Haken zum Bestätigen. Während des Updates zeigt der
- * Bereich einen Fortschrittsbalken und die Schritte; der laufende Schritt blinkt, bis er erledigt ist.
+ * bei neuer Hauptversion oder unklaren Anforderungen an Datenbank & Co. ein Haken zum Bestätigen. Während des Updates
+ * zeigt der Bereich einen Fortschrittsbalken und die Schritte; der laufende Schritt blinkt, bis er erledigt ist.
+ * Begleiter: klare Aussage, ob Datenbank, Redis & Co. für die neue Version aktualisiert werden müssen – Redis & Co.
+ * stellt das Update mit um, eine Datenbank sperrt es („Datenbank zuerst“, bewusst übergehen möglich).
+ * Geht der Snapshot nicht, hält das Update an: Grund, „Update abbrechen“ oder „Ohne Snapshot fortsetzen“.
  *
  * type: custom:portainer-updates-karte
  * titel: App-Updates            # optional
@@ -26,12 +29,13 @@
   const EDITOR_TAG = "portainer-updates-karte-editor";
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.3.0";
+  const VERSION = "1.4.0";
   if (customElements.get(TAG)) return;
 
   const MARKER = "portainer_updates";
   const DIENST = ["portainer_updates", "pruefen"];
   const DIENST_INSTALLIEREN = ["portainer_updates", "installieren"];
+  const DIENST_ANTWORTEN = ["portainer_updates", "antworten"];
   const SCHRITT_ICONS = {
     offen: "mdi:circle-outline",
     laeuft: "mdi:loading",
@@ -156,6 +160,23 @@
       animation: schimmern 1.8s linear infinite; }
     .lauf.fertig .balken > div { background-color: var(--success-color, #4caf50); }
     .lauf.fehler .balken > div { background-color: var(--error-color, #db4437); }
+    .lauf-kopf .rechts { white-space: nowrap; }
+    .lauf.wartet .lauf-kopf > ha-icon { color: var(--error-color, #db4437); }
+    .lauf.wartet .balken > div { background-color: var(--warning-color, #ff9800); }
+    .frage { border: 1px solid var(--error-color, #db4437); border-radius: 10px; padding: 10px 12px; display: flex;
+      flex-direction: column; gap: 8px; }
+    .frage > .titel { color: var(--error-color, #db4437); margin: 0; }
+    .begleiter-liste { margin: 4px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+    .begleiter-liste li { display: flex; gap: 8px; align-items: flex-start; margin: 0; }
+    .begleiter-liste li > ha-icon { --mdc-icon-size: 20px; flex: none; color: var(--secondary-text-color); }
+    .begleiter-liste li.muss > ha-icon, .kopfzeile.muss { color: var(--error-color, #db4437); }
+    .begleiter-liste li.mit > ha-icon, .kopfzeile.mit { color: var(--blue-color, #2196f3); }
+    .begleiter-liste li.ok > ha-icon, .kopfzeile.ok { color: var(--success-color, #4caf50); }
+    .begleiter-liste li.unklar > ha-icon, .kopfzeile.unklar { color: var(--warning-color, #ff9800); }
+    .kopfzeile { font-weight: 500; display: flex; gap: 8px; align-items: center; }
+    .kopfzeile ha-icon { --mdc-icon-size: 20px; }
+    .quelle { display: block; color: var(--secondary-text-color); font-size: 0.92em; margin-top: 2px; }
+    .sperre { border: 1px solid var(--error-color, #db4437); border-radius: 8px; padding: 8px 10px; }
     .schritte { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
     .schritt { display: flex; gap: 10px; align-items: flex-start; margin: 0; }
     .schritt ha-icon { --mdc-icon-size: 20px; flex: none; color: var(--secondary-text-color); }
@@ -605,7 +626,9 @@
         const geprueft = alle.map((st) => st.attributes.geprueft).find(Boolean);
         const laeuft = alle.find((st) => this._laeuft(st));
         rest = ` · ${alle.length} ${alle.length === 1 ? "App" : "Apps"}`;
-        if (laeuft) rest += ` · Update läuft: ${laeuft.attributes.title || laeuft.entity_id} (${laeuft.attributes.lauf.prozent} %)`;
+        if (laeuft && this._wartet(laeuft))
+          rest += ` · Update von ${laeuft.attributes.title || laeuft.entity_id} wartet auf deine Entscheidung`;
+        else if (laeuft) rest += ` · Update läuft: ${laeuft.attributes.title || laeuft.entity_id} (${laeuft.attributes.lauf.prozent} %)`;
         else if (geprueft) rest += ` · zuletzt geprüft ${zeitpunkt(geprueft)}`;
       }
       // magenta, sobald unter den Updates eine neue Hauptversion ist
@@ -631,7 +654,12 @@
 
     _laeuft(st) {
       const lauf = st.attributes.lauf;
-      return !!(lauf && lauf.status === "laeuft");
+      return !!(lauf && (lauf.status === "laeuft" || lauf.status === "wartet"));
+    }
+
+    _wartet(st) {
+      const lauf = st.attributes.lauf;
+      return !!(lauf && lauf.status === "wartet");
     }
 
     // Ergebnis eines Updates bleibt sichtbar, bis man es wegklickt (oder 12 Stunden vergangen sind)
@@ -655,6 +683,7 @@
       if (st.state === "unavailable") return `${name} · nicht erreichbar`;
       const inst = a.installed_version;
       const neu = a.latest_version;
+      if (this._wartet(st)) return `${name} · Update wartet auf dich`;
       if (this._laeuft(st)) return `${name} · wird aktualisiert (${a.lauf.prozent} %)`;
       if (st.state === "on") return `${name} · ${inst} → ${neu}`;
       if (inst) return `${name} · ${inst}`;
@@ -754,12 +783,49 @@
       }
       box._meldung = el("div");
       box._rueckweg = el("div", { class: "hinweis" }, el("ha-icon", { icon: "mdi:backup-restore" }), el("span"));
+      box._frage = this._frageAufbau(st);
       box.append(
         el("div", { class: "lauf-kopf" }, box._icon, box._titel, box._rechts),
         el("div", { class: "balken" }, box._balken),
+        box._frage,
         box._liste,
         box._meldung,
         box._rueckweg
+      );
+      return box;
+    }
+
+    // Snapshot ging nicht: das Update hält an – abbrechen (Standard) oder ohne Snapshot fortsetzen
+    _frageAufbau(st) {
+      const box = el("div", { class: "frage", hidden: true });
+      box._grund = el("div");
+      box._frist = el("div", { class: "tipp" });
+      box._fehler = el("div", { class: "fehlertext", hidden: true });
+      const senden = async (fortsetzen) => {
+        box._ab.disabled = box._weiter.disabled = true;
+        box._fehler.hidden = true;
+        try {
+          await this._hass.callService(DIENST_ANTWORTEN[0], DIENST_ANTWORTEN[1], { entity_id: st.entity_id, fortsetzen });
+        } catch (err) {
+          box._fehler.textContent = (err && err.message) || String(err);
+          box._fehler.hidden = false;
+          box._ab.disabled = box._weiter.disabled = false;
+        }
+      };
+      box._ab = el("button", { class: "knopf haupt", onclick: () => senden(false) }, el("ha-icon", { icon: "mdi:stop" }), "Update abbrechen");
+      box._weiter = el(
+        "button",
+        { class: "knopf", onclick: () => senden(true) },
+        el("ha-icon", { icon: "mdi:play" }),
+        "Ohne Snapshot fortsetzen"
+      );
+      box.append(
+        el("div", { class: "titel", text: "Snapshot fehlgeschlagen – das Update ist angehalten" }),
+        box._grund,
+        el("div", { text: "Soll es ohne Snapshot weiterlaufen? Dann gibt es für die Daten keinen Rückweg über einen Snapshot." }),
+        box._frist,
+        el("div", { class: "knoepfe" }, box._ab, box._weiter),
+        box._fehler
       );
       return box;
     }
@@ -770,7 +836,8 @@
       const status = lauf.status || "laeuft";
       box.className = `lauf ${status}`;
       let titel;
-      if (status === "laeuft")
+      if (status === "wartet") titel = `Update auf ${lauf.ziel} angehalten – wartet auf deine Entscheidung`;
+      else if (status === "laeuft")
         titel = fest
           ? `Feste Version ${lauf.ziel} wird eingetragen …`
           : selbst
@@ -786,10 +853,29 @@
       box._titel.textContent = titel;
       box._icon.setAttribute(
         "icon",
-        status === "laeuft" ? "mdi:progress-upload" : status === "fertig" ? "mdi:check-circle" : "mdi:alert-circle"
+        status === "laeuft"
+          ? "mdi:progress-upload"
+          : status === "wartet"
+            ? "mdi:pause-circle"
+            : status === "fertig"
+              ? "mdi:check-circle"
+              : "mdi:alert-circle"
       );
-      box._prozent.textContent = status === "laeuft" ? `${lauf.prozent || 0} %` : zeitpunkt(lauf.ende);
-      box._weg.hidden = status === "laeuft";
+      const aktiv = status === "laeuft" || status === "wartet";
+      box._prozent.textContent = aktiv ? `${lauf.prozent || 0} %` : zeitpunkt(lauf.ende);
+      box._weg.hidden = aktiv;
+      const frage = status === "wartet" ? lauf.frage : null;
+      box._frage.hidden = !frage;
+      if (frage && box._frage._sig !== `${frage.grund}|${frage.bis}`) {
+        box._frage._sig = `${frage.grund}|${frage.bis}`;
+        box._frage._grund.replaceChildren(el("b", { text: "Grund: " }), frage.grund);
+        const uhr = new Date(frage.bis).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+        box._frage._frist.textContent = `${
+          lauf.aktion === "portainer" ? "Portainer" : "Die App"
+        } läuft so lange mit der alten Version weiter. Ohne Antwort wird das Update um ${uhr} Uhr abgebrochen.`;
+        box._frage._ab.disabled = box._frage._weiter.disabled = false;
+        box._frage._fehler.hidden = true;
+      }
       box._balken.style.width = `${status === "fertig" ? 100 : Math.max(3, lauf.prozent || 0)}%`;
       for (const s of lauf.schritte || []) {
         const z = box._zeilen.get(s.id);
@@ -803,6 +889,9 @@
       const teile = [];
       if (status !== "laeuft" && lauf.meldung) teile.push(lauf.meldung);
       if (status === "fertig" && (lauf.snapshots || []).length) teile.push(`Snapshot: ${lauf.snapshots.join(", ")}.`);
+      if (status === "fertig" && lauf.ohne_snapshot) teile.push(`Ohne Snapshot (${lauf.ohne_snapshot}).`);
+      if (status === "fertig" && (lauf.begleiter || []).length)
+        teile.push(`Mit umgestellt: ${lauf.begleiter.map((b) => `${b.alt} → ${b.neu}`).join(", ")}.`);
       box._meldung.className = status === "fehler" ? "fehlertext" : status === "fertig" ? "gut" : "";
       box._meldung.textContent = teile.join(" ");
       box._meldung.hidden = !teile.length;
@@ -883,9 +972,9 @@
         );
       }
 
-      // Vor dem Update prüfen: neue Hauptversion, Anforderungen aus den Release-Notes aller Zwischenversionen
+      // Vor dem Update prüfen: neue Hauptversion, Begleiter (was die Release-Notes verlangen), Breaking Changes
       const funde = a.abhaengigkeiten || [];
-      if (update && (funde.length || a.hauptversionssprung || a.zwischen_unvollstaendig)) {
+      if (update) {
         const block = el("div", { class: "block" }, el("div", { class: "titel", text: "Vor dem Update prüfen" }));
         if (a.hauptversionssprung) {
           block.append(
@@ -899,28 +988,11 @@
             )
           );
         }
+        block.append(this._begleiterBlock(st));
         if (funde.length) {
           const liste = el("ul");
-          for (const f of funde) {
-            liste.append(
-              el(
-                "li",
-                { class: f.sperrt ? "fehlertext" : "" },
-                f.sperrt ? "Begleiter: " : "Breaking: ",
-                el("b", { text: f.version || "" }),
-                ` – ${f.text}`
-              )
-            );
-          }
+          for (const f of funde) liste.append(el("li", {}, "Breaking: ", el("b", { text: f.version || "" }), ` – ${f.text}`));
           block.append(liste);
-          if (funde.some((f) => f.sperrt)) {
-            block.append(
-              el("div", {
-                class: "tipp",
-                text: "Rot = die Release-Notes nennen Anforderungen an Datenbank, Redis & Co. Erst prüfen, ob deine Begleiter-Container passen (unten), dann beim Starten bestätigen.",
-              })
-            );
-          }
         }
         if (a.zwischen_unvollstaendig) {
           block.append(
@@ -1014,6 +1086,7 @@
                   snapshot: !fest && !!a.snapshot_bereit,
                   gelesen: false,
                   begleiter: false,
+                  uebergehen: false,
                   fehler: "",
                 });
                 this._aktualisieren();
@@ -1060,10 +1133,74 @@
 
     // ---------- Rückfrage vor dem Update ----------
 
+    // Klare Aussage: muss ein Begleiter (Datenbank, Redis …) für die neue Version aktualisiert werden?
+    _begleiterBlock(st) {
+      const a = st.attributes;
+      const pruefung = a.begleiter_pruefung || [];
+      const box = el("div", {});
+      const zuerst = pruefung.filter((b) => b.ergebnis === "muss" && b.aktion === "datenbank_zuerst");
+      const mit = pruefung.filter((b) => b.ergebnis === "muss" && b.aktion === "mitziehen");
+      const unklar = pruefung.filter((b) => b.ergebnis === "unklar");
+      const namen = (liste) => [...new Set(liste.map((b) => b.name))].join(", ");
+      let kopf;
+      if (zuerst.length || (mit.length && a.install_sperre))
+        kopf = ["muss", "mdi:database-alert", `Muss vorher aktualisiert werden: ${namen(zuerst.length ? zuerst : mit)}`];
+      else if (mit.length) kopf = ["mit", "mdi:sync", `Wird mit aktualisiert: ${namen(mit)}`];
+      else if (unklar.length) kopf = ["unklar", "mdi:help-circle", `Bitte prüfen: ${namen(unklar)}`];
+      else kopf = ["ok", "mdi:check-circle", "Kein Begleiter (Datenbank, Redis …) muss aktualisiert werden"];
+      box.append(el("div", { class: `kopfzeile ${kopf[0]}` }, el("ha-icon", { icon: kopf[1] }), kopf[2]));
+
+      if (!pruefung.length) {
+        box.append(
+          el("div", {
+            class: "tipp",
+            text: "Die Release-Notes verlangen nichts von Datenbank, Redis & Co.",
+          })
+        );
+        return box;
+      }
+      const liste = el("ul", { class: "begleiter-liste" });
+      for (const b of pruefung) {
+        const wo = b.container ? ` (${b.container})` : "";
+        let klasse, icon, text;
+        if (b.ergebnis === "muss" && b.aktion === "datenbank_zuerst") {
+          [klasse, icon] = ["muss", "mdi:database-alert"];
+          text = `${b.name}${wo} läuft mit ${b.laeuft}, nötig ist ${b.noetig} oder neuer. Erst die Datenbank aktualisieren – dafür müssen die Daten umziehen. Bis dahin ist das Update gesperrt.`;
+        } else if (b.ergebnis === "muss" && b.neues_image) {
+          [klasse, icon] = ["mit", "mdi:sync"];
+          text = [`${b.name}${wo} läuft mit ${b.laeuft}, nötig ist ${b.noetig} oder neuer – wird mit umgestellt: `, el("code", { text: b.image }), " → ", el("code", { text: b.neues_image })];
+        } else if (b.ergebnis === "muss") {
+          [klasse, icon] = ["muss", "mdi:alert-circle"];
+          text = `${b.name}${wo} läuft mit ${b.laeuft}, nötig ist ${b.noetig} oder neuer – auf Docker Hub ist kein passendes Image zu finden, bitte von Hand umstellen.`;
+        } else if (b.ergebnis === "erfuellt") {
+          [klasse, icon] = ["ok", "mdi:check-circle"];
+          text = `${b.name}${wo}: nötig ist ${b.noetig} oder neuer, läuft mit ${b.laeuft} – passt.`;
+        } else if (b.ergebnis === "unklar") {
+          [klasse, icon] = ["unklar", "mdi:help-circle"];
+          text = b.noetig
+            ? `${b.name}${wo}: nötig ist ${b.noetig} oder neuer, die laufende Version (${b.laeuft || "unbekannt"}) ist nicht lesbar – bitte prüfen.`
+            : `${b.name}${wo}: die Release-Notes nennen eine Anforderung ohne Versionsnummer – bitte prüfen.`;
+        } else if (b.ergebnis === "nicht_genutzt") {
+          [klasse, icon] = ["", "mdi:minus-circle-outline"];
+          text = `${b.name}: ${b.noetig ? `${b.noetig} oder neuer verlangt, ` : ""}aber kein ${b.name} im Stack – betrifft dich nicht.`;
+        } else {
+          [klasse, icon] = ["", "mdi:information-outline"];
+          text = `${b.name}${wo}: nur ein Hinweis, noch kein Muss.`;
+        }
+        const quelle = b.quelle
+          ? el("span", { class: "quelle", text: `„${b.quelle.text}“${b.quelle.version ? ` (${b.quelle.version})` : ""}` })
+          : "";
+        liste.append(el("li", { class: klasse }, el("ha-icon", { icon }), el("span", {}, text, quelle)));
+      }
+      box.append(liste);
+      return box;
+    }
+
     _rueckfrage(st, z) {
       const a = st.attributes;
       const fest = a.install_aktion === "festschreiben";
-      const funde = a.abhaengigkeiten || [];
+      const mit = a.install_begleiter || [];
+      const unklar = (a.begleiter_pruefung || []).some((b) => b.ergebnis === "unklar");
       const box = el("div", { class: "bestaetigen" });
       if (fest) {
         box.append(
@@ -1096,8 +1233,10 @@
             "div",
             {},
             mitCode(
-              `Ablauf: neues Image laden (die App läuft noch) → Stack stoppen → Snapshot → im Stack ${a.image} durch ${a.install_image} ersetzen und starten → warten, bis alles läuft. Die App ist dabei ein paar Minuten nicht erreichbar.`,
-              [a.install_image, a.image]
+              `Ablauf: neue Images laden (die App läuft noch) → Stack stoppen → Snapshot → im Stack ${a.image} durch ${a.install_image} ersetzen${mit
+                .map((b) => ` und ${b.alt} durch ${b.neu}`)
+                .join("")} und starten → warten, bis alles läuft. Die App ist dabei ein paar Minuten nicht erreichbar. Geht der Snapshot nicht, hält das Update an und fragt dich.`,
+              [a.install_image, a.image, ...mit.map((b) => b.alt), ...mit.map((b) => b.neu)]
             )
           )
         );
@@ -1126,13 +1265,27 @@
             })
           );
         }
-        if (funde.some((f) => f.sperrt)) {
+        if (unklar) {
           pflicht.push("begleiter");
           box.append(
-            haken("Anforderungen an Datenbank & Co. (oben rot) geprüft – die Begleiter passen.", z.begleiter, (an) => {
+            haken("Anforderungen an Datenbank & Co. (oben, „bitte prüfen“) geprüft – die Begleiter passen.", z.begleiter, (an) => {
               z.begleiter = an;
               pruefen();
             })
+          );
+        }
+        if (a.install_sperre) {
+          pflicht.push("uebergehen");
+          box.append(
+            el("div", { class: "sperre fehlertext", text: `Gesperrt: ${a.install_sperre}` }),
+            haken(
+              "Ich habe es geprüft: Für dieses Update muss die Datenbank nicht aktualisiert werden – Sperre übergehen.",
+              z.uebergehen,
+              (an) => {
+                z.uebergehen = an;
+                pruefen();
+              }
+            )
           );
         }
       }
@@ -1177,6 +1330,7 @@
           version: a.install_ziel,
           snapshot: a.install_aktion !== "festschreiben" && !!z.snapshot && !!a.snapshot_bereit,
           bestaetigt: true,
+          begleiter_uebergehen: !!a.install_sperre && !!z.uebergehen,
         });
         this._bestaetigen.delete(st.entity_id);
         this._aktualisieren();

@@ -19,3 +19,19 @@ installieren:
       default: false
       selector:
         boolean:
+    begleiter_uebergehen:
+      default: false
+      selector:
+        boolean:
+antworten:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          integration: portainer_updates
+          domain: update
+    fortsetzen:
+      default: false
+      selector:
+        boolean:

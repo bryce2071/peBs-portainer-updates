@@ -9,6 +9,8 @@ Aufbau
 - Dienst ``portainer_updates.pruefen``: sofort nachsehen.
 - Dienst ``portainer_updates.installieren``: Update (bzw. feste Version) einer App starten – Ablauf in installation.py.
   Läuft im Hintergrund; der Fortschritt steht an der Update-Entität und in der Karte.
+- Dienst ``portainer_updates.antworten``: geht der Snapshot nicht, hält das Update an und fragt – ohne Snapshot
+  fortsetzen oder abbrechen (ohne Antwort nach 15 Minuten abgebrochen).
 """
 
 from __future__ import annotations
@@ -22,13 +24,13 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DIENST_INSTALLIEREN, DIENST_PRUEFEN, DOMAIN, KARTE_URL, STATIC_URL
+from .const import DIENST_ANTWORTEN, DIENST_INSTALLIEREN, DIENST_PRUEFEN, DOMAIN, KARTE_URL, STATIC_URL
 from .kern import PortainerUpdatesKern
 
 PLATFORMS = [Platform.UPDATE]
@@ -64,7 +66,26 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             snapshot=call.data["snapshot"],
             bestaetigt=call.data["bestaetigt"],
             warten=False,
+            begleiter_uebergehen=call.data["begleiter_uebergehen"],
         )
+
+    async def _antworten(call: ServiceCall) -> None:
+        entity_id = call.data["entity_id"]
+        eintrag_reg = er.async_get(hass).async_get(entity_id)
+        if eintrag_reg is None or eintrag_reg.platform != DOMAIN or not eintrag_reg.config_entry_id:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="keine_app", translation_placeholders={"entity": entity_id}
+            )
+        eintrag = hass.config_entries.async_get_entry(eintrag_reg.config_entry_id)
+        if eintrag is None or eintrag.state is not ConfigEntryState.LOADED:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="nicht_eingerichtet")
+        app_id = str(eintrag_reg.unique_id).removeprefix(f"{eintrag.entry_id}_")
+        try:
+            eintrag.runtime_data.antworten(app_id, call.data["fortsetzen"])
+        except HomeAssistantError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="keine_frage", translation_placeholders={"entity": entity_id}
+            ) from err
 
     websocket_api.async_register_command(hass, _ws_notizen_installiert)
     hass.services.async_register(DOMAIN, DIENST_PRUEFEN, _pruefen, schema=vol.Schema({}))
@@ -78,8 +99,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 vol.Optional("version"): cv.string,
                 vol.Optional("snapshot", default=True): cv.boolean,
                 vol.Optional("bestaetigt", default=False): cv.boolean,
+                vol.Optional("begleiter_uebergehen", default=False): cv.boolean,
             }
         ),
+    )
+    hass.services.async_register(
+        DOMAIN,
+        DIENST_ANTWORTEN,
+        _antworten,
+        schema=vol.Schema({vol.Required("entity_id"): cv.entity_id, vol.Optional("fortsetzen", default=False): cv.boolean}),
     )
     return True
 

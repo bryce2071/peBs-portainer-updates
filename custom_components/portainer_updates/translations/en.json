@@ -140,6 +140,9 @@
     },
     "keine_app": {
       "message": "{entity} does not belong to peBs Portainer-Updates."
+    },
+    "keine_frage": {
+      "message": "There is no pending question for {entity}."
     }
   },
   "services": {
@@ -165,7 +168,25 @@
         },
         "bestaetigt": {
           "name": "Confirmed",
-          "description": "Required for a new major version or when the release notes name requirements for database & co."
+          "description": "Required for a new major version or when the release notes name requirements for database & co. that could not be checked for sure."
+        },
+        "begleiter_uebergehen": {
+          "name": "Override companion lock",
+          "description": "Only if you are sure the database does not need an upgrade: starts the update despite the lock (“Upgrade the database first”)."
+        }
+      }
+    },
+    "antworten": {
+      "name": "Answer question",
+      "description": "Answer when a running update has paused because the snapshot failed: continue without snapshot or cancel. Without an answer the update is cancelled after 15 minutes.",
+      "fields": {
+        "entity_id": {
+          "name": "App",
+          "description": "Update entity of the app whose update is waiting."
+        },
+        "fortsetzen": {
+          "name": "Continue without snapshot",
+          "description": "On: continue without snapshot. Off: cancel (the app keeps running with the old version)."
         }
       }
     }

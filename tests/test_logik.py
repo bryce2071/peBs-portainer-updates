@@ -411,15 +411,130 @@ def test_release_liste_unvollstaendig() -> None:
 
 def test_abhaengigkeiten_pruefen() -> None:
     funde = logik.abhaengigkeiten_pruefen(logik.zwischen_releases(LISTE, "1.23.0", "1.24.0"))
-    assert funde == [
-        {"version": "1.24.0", "text": "Breaking changes", "art": "breaking", "sperrt": False},
-        {"version": "1.23.2", "text": "Requires PostgreSQL 17 or newer", "art": "begleiter", "sperrt": True},
-    ]
-    # Datenbank nur erwähnt, ohne Anforderung → kein Fund; Bot-Updates zählen nie
+    # nur noch „Breaking“ – was Begleiter brauchen, prüft begleiter_pruefen
+    assert funde == [{"version": "1.24.0", "text": "Breaking changes", "art": "breaking", "sperrt": False}]
     ruhig = [{"version": "2.0.0", "notizen": "Faster Redis cache\nBump postgres driver (requires nothing)"}]
     assert logik.abhaengigkeiten_pruefen(ruhig) == []
-    deutsch = [{"version": "2.0.0", "notizen": "* Benötigt mindestens MariaDB 11"}]
-    assert logik.abhaengigkeiten_pruefen(deutsch)[0]["sperrt"] is True
+    doppelt = [{"version": "2.0.0", "notizen": "* Breaking: requires PostgreSQL 15\n* Breaking: new API"}]
+    assert [f["text"] for f in logik.abhaengigkeiten_pruefen(doppelt)] == ["Breaking: new API"]
+
+
+@pytest.mark.parametrize(
+    ("text", "erwartet"),
+    [
+        ("Requires PostgreSQL 17 or newer", [("postgres", (17,), "mindestens")]),
+        ("Minimum PostgreSQL version is now 14", [("postgres", (14,), "mindestens")]),
+        ("PostgreSQL (>=15) is required", [("postgres", (15,), "mindestens")]),
+        ("Support for PostgreSQL 13 has been dropped", [("postgres", (14,), "mindestens")]),
+        ("PostgreSQL 13 is no longer supported", [("postgres", (14,), "mindestens")]),
+        ("Redis 7.2+ needed for streams", [("redis", (7, 2), "mindestens")]),
+        ("Upgrade Redis to 7.4", [("redis", (7, 4), "mindestens")]),
+        ("* Benötigt mindestens MariaDB 11", [("mariadb", (11,), "mindestens")]),
+        ("Requires PostgreSQL 14+ and Redis 6.2+", [("postgres", (14,), "mindestens"), ("redis", (6, 2), "mindestens")]),
+        ("Requires Redis", [("redis", None, "mindestens")]),
+        ("PostgreSQL 14 support is deprecated", [("postgres", (14,), "veraltet")]),
+        ("Faster Redis cache", []),
+        ("chore(deps): bump redis from 7 to 8", []),
+        ("Requires redis-py client 5.0", []),
+        ("PostgreSQL 14, 15, 16 and 17 are supported", []),
+    ],
+)
+def test_anforderungen_lesen(text: str, erwartet: list[Any]) -> None:
+    funde = logik.anforderungen_lesen(text)
+    assert [(f["familie"], f["noetig"], f["art"]) for f in funde] == erwartet
+
+
+def test_anforderungen_postgis() -> None:
+    assert logik.anforderungen_lesen("Requires PostGIS 3.5")[0]["postgis"] is True
+    assert logik.anforderungen_lesen("Requires PostGIS 17")[0]["postgis"] is False  # Version des Images
+    assert logik.begleiter_version("17-3.5-alpine") == (17,)
+    assert logik.begleiter_version("17-3.5-alpine", postgis=True) == (3, 5)
+    assert logik.begleiter_version("16.4-alpine") == (16, 4)
+    assert logik.begleiter_version("pg16-v0.2.0") == (16,)
+    assert logik.begleiter_version("latest") is None
+
+
+def test_begleiter_familie() -> None:
+    assert logik.begleiter_familie("postgres:16") == "postgres"
+    assert logik.begleiter_familie("postgis/postgis:17-3.5-alpine") == "postgres"
+    assert logik.begleiter_familie("tensorchord/pgvecto-rs:pg16-v0.2.0") == "postgres"
+    assert logik.begleiter_familie("docker.io/library/redis:8") == "redis"
+    assert logik.begleiter_familie("valkey/valkey:8") == "redis"
+    assert logik.begleiter_familie("ghcr.io/paperless-ngx/tika:latest") == "tika"
+    assert logik.begleiter_familie("freikin/dawarich:1.24.0") is None
+
+
+def _weitere(*images: str) -> list[dict[str, Any]]:
+    return [{"name": f"c{i}", "image": image, "gleiches_image": False} for i, image in enumerate(images)]
+
+
+def test_begleiter_pruefen() -> None:
+    releases = [
+        {"version": "1.24.0", "notizen": "- Requires PostgreSQL 17 or newer\n- Redis 7.2+ is required"},
+        {"version": "1.23.2", "notizen": "- Requires PostgreSQL 15"},
+    ]
+    # Datenbank zu alt → muss (zuerst umziehen), Redis zu alt → muss (mitziehen); höchste Anforderung zählt
+    ergebnis = logik.begleiter_pruefen(releases, _weitere("postgres:16", "redis:7.0-alpine"))
+    kurz = [(b["name"], b["container"], b["laeuft"], b["noetig"], b["ergebnis"], b["aktion"]) for b in ergebnis]
+    assert kurz == [
+        ("PostgreSQL", "c0", "16", "17", "muss", "datenbank_zuerst"),
+        ("Redis", "c1", "7.0", "7.2", "muss", "mitziehen"),
+    ]
+    assert ergebnis[0]["quelle"] == {"version": "1.24.0", "text": "Requires PostgreSQL 17 or newer"}
+
+    # alles neu genug → erfüllt (ein Tag nur mit Hauptversion folgt deren neuester Unterversion)
+    ergebnis = logik.begleiter_pruefen(releases, _weitere("postgres:17", "redis:7"))
+    assert [(b["ergebnis"], b["noetig"]) for b in ergebnis] == [("erfuellt", "17"), ("erfuellt", "7.2")]
+
+    # Version nicht lesbar (latest) → unklar; kein Redis im Stack → betrifft diese Installation nicht
+    ergebnis = logik.begleiter_pruefen(releases, _weitere("postgres:latest"))
+    assert [(b["name"], b["ergebnis"], b["laeuft"]) for b in ergebnis] == [
+        ("PostgreSQL", "unklar", "latest"),
+        ("Redis", "nicht_genutzt", None),
+    ]
+    # nur „deprecated“ → Hinweis; Begleiter mit dem Image der App zählen nicht
+    hinweis = [{"version": "2.0.0", "notizen": "PostgreSQL 14 support is deprecated"}]
+    assert logik.begleiter_pruefen(hinweis, _weitere("postgres:14"))[0]["ergebnis"] == "hinweis"
+    gleich = [{"name": "sidekiq", "image": "postgres:9", "gleiches_image": True}]
+    assert logik.begleiter_pruefen(releases[1:], gleich)[0]["ergebnis"] == "nicht_genutzt"
+    # PostGIS-Version im Tag
+    postgis = [{"version": "1.0.0", "notizen": "Requires PostGIS 3.5 or newer"}]
+    b = logik.begleiter_pruefen(postgis, _weitere("postgis/postgis:17-3.4-alpine"))[0]
+    assert (b["name"], b["laeuft"], b["noetig"], b["ergebnis"]) == ("PostGIS", "3.4", "3.5", "muss")
+
+
+def test_begleiter_tag_und_planen() -> None:
+    tags = ["8.2-alpine", "8-alpine", "7.4-alpine", "7.4.5-alpine", "7.2-alpine", "7.0-alpine", "7.4", "7.4-rc1-alpine"]
+    assert logik.begleiter_tag("7.0-alpine", (7, 2), tags) == "7.4-alpine"
+    assert logik.begleiter_tag("7-alpine", (8,), tags) == "8-alpine"
+    assert logik.begleiter_tag("7.0-alpine", (9,), tags) is None
+    assert logik.begleiter_tag("latest", (8,), tags) is None
+
+    pruefung = logik.begleiter_pruefen(
+        [{"version": "2.0.0", "notizen": "Requires Redis 7.2"}], _weitere("redis:7.0-alpine")
+    )
+    logik.begleiter_planen(pruefung, {"library/redis": tags})
+    assert pruefung[0]["neues_image"] == "redis:7.4-alpine"
+
+    app = {"name": "Paperless-ngx", "neueste": "3.6.0", "begleiter_pruefung": pruefung}
+    logik.begleiter_einplanen(app)
+    assert app["install_begleiter"] == [
+        {"container": "c0", "name": "Redis", "alt": "redis:7.0-alpine", "neu": "redis:7.4-alpine"}
+    ]
+    assert app["install_sperre"] is None
+
+    # Datenbank zu alt → gesperrt, mit klarer Begründung; Redis ohne passendes Image → auch gesperrt
+    app["begleiter_pruefung"] = logik.begleiter_pruefen(
+        [{"version": "3.6.0", "notizen": "Requires PostgreSQL 17 or newer\nRequires Redis 9"}],
+        _weitere("postgres:16", "redis:7.0-alpine"),
+    )
+    logik.begleiter_planen(app["begleiter_pruefung"], {"library/redis": tags})
+    logik.begleiter_einplanen(app)
+    assert app["install_begleiter"] == []
+    assert app["install_sperre"].startswith(
+        "Erst die Datenbank aktualisieren: Paperless-ngx 3.6.0 braucht PostgreSQL 17 oder neuer, c0 läuft mit 16."
+    )
+    assert "Redis (c1) muss mindestens 9 sein, läuft aber mit 7.0" in app["install_sperre"]
 
 
 @pytest.mark.parametrize(

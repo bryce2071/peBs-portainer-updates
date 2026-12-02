@@ -214,8 +214,12 @@ async def test_zwischenversionen_und_begleiter() -> None:
     assert dawarich["notizen"].startswith("## 1.24.0") and "Requires PostgreSQL 17" in dawarich["notizen"]
     assert [(f["version"], f["art"], f["sperrt"]) for f in dawarich["abhaengigkeiten"]] == [
         ("1.24.0", "breaking", False),
-        ("1.23.1", "begleiter", True),
     ]
+    # „Requires PostgreSQL 17“ – die Datenbank (PostGIS 17) reicht schon
+    assert [
+        (b["name"], b["container"], b["laeuft"], b["noetig"], b["ergebnis"]) for b in dawarich["begleiter_pruefung"]
+    ] == [("PostgreSQL", "dawarich_db", "17", "17", "erfuellt")]
+    assert dawarich["install_sperre"] is None and dawarich["install_begleiter"] == []
     assert dawarich["hauptversionssprung"] is False
     db = dawarich["weitere"][0]
     assert (db["hauptversion"], db["neue_hauptversion"]) == (17, 18)
@@ -310,11 +314,16 @@ async def test_installieren_pruefungen() -> None:
     with pytest.raises(HomeAssistantError, match="Hauptversion"):
         await kern.async_installieren("2_dawarich", snapshot=False)
     dawarich["hauptversionssprung"] = False
-    fund = {"version": "1.24.0", "text": "requires redis 8", "art": "begleiter", "sperrt": True}
-    dawarich["abhaengigkeiten"] = [fund]
+    dawarich["begleiter_pruefung"] = [{"name": "Redis", "ergebnis": "unklar", "aktion": None}]
     with pytest.raises(HomeAssistantError, match="bestätigen"):
         await kern.async_installieren("2_dawarich", snapshot=False)
+    dawarich["begleiter_pruefung"] = []
+    dawarich["install_sperre"] = "Erst die Datenbank aktualisieren: Dawarich 1.24.0 braucht PostgreSQL 18 oder neuer."
+    with pytest.raises(HomeAssistantError, match="Erst die Datenbank aktualisieren.*bewusst übergehen"):
+        await kern.async_installieren("2_dawarich", snapshot=False, bestaetigt=True)
     assert kern.laeufe == {}
+    with pytest.raises(HomeAssistantError, match="Für diese App wartet gerade keine Frage"):
+        kern.antworten("2_dawarich", True)
 
 
 async def test_installieren_ueber_kern() -> None:
@@ -528,3 +537,37 @@ async def test_notizen_der_installierten_version_ohne_treffer_und_limit() -> Non
         200, gh("v3.5.1", "jetzt da")
     )
     assert (await kern.installierte_notizen("2_paperlessngx"))["notizen"] == "jetzt da"
+
+
+async def test_begleiter_aus_den_release_notes() -> None:
+    nas = Nas()
+    nas.container.append(container("dawarich_redis", "redis:7.0-alpine", "dawarich", "dawarich_redis"))
+    nas.release_listen["Freika/dawarich"] = [gh("1.24.0", "- Redis 7.2 or newer is required"), gh("1.23.0", "alt")]
+    nas.hub_tags["library/redis"] = ["8.2-alpine", "7.4-alpine", "7.2-alpine", "7.0-alpine", "7.4.1-alpine"]
+    nas.sitzung.antworten["/v2/repositories/library/redis/tags"] = nas._hub("library/redis")
+    _, _, kern = kern_bauen(nas)
+    await kern.async_refresh()
+    dawarich = kern.data["apps"]["2_dawarich"]
+    # Redis zu alt → wird mit dem Update umgestellt (neueste 7.x mit -alpine), keine Sperre
+    assert [(b["name"], b["laeuft"], b["noetig"], b["ergebnis"], b["aktion"]) for b in dawarich["begleiter_pruefung"]] == [
+        ("Redis", "7.0", "7.2", "muss", "mitziehen")
+    ]
+    assert dawarich["install_begleiter"] == [
+        {"container": "dawarich_redis", "name": "Redis", "alt": "redis:7.0-alpine", "neu": "redis:7.4-alpine"}
+    ]
+    assert dawarich["install_sperre"] is None and dawarich["installierbar"]
+
+    # die Datenbank muss neuer sein → gesperrt, mit klarer Begründung
+    nas.release_listen["Freika/dawarich"] = [
+        gh("1.24.0", "Requires PostgreSQL 18 or newer"),
+        gh("1.23.1", "Fixes"),
+        gh("1.23.0", "alt"),
+    ]
+    await kern.async_pruefen()
+    dawarich = kern.data["apps"]["2_dawarich"]
+    assert dawarich["install_sperre"] == (
+        "Erst die Datenbank aktualisieren: Dawarich 1.24.0 braucht PostgreSQL 18 oder neuer, dawarich_db läuft mit "
+        "17. Dafür müssen die Daten umziehen – das macht die Integration noch nicht selbst."
+    )
+    with pytest.raises(HomeAssistantError, match="Erst die Datenbank"):
+        await kern.async_installieren("2_dawarich", snapshot=False)

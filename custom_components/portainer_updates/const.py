@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "portainer_updates"
 NAME = "peBs Portainer-Updates"
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 # Einrichtung (data)
 CONF_URL = "url"
@@ -43,6 +43,7 @@ KARTE_URL = f"{STATIC_URL}/{KARTE_DATEI}?v={VERSION}"
 
 # Dienste
 DIENST_PRUEFEN = "pruefen"
+DIENST_ANTWORTEN = "antworten"
 DIENST_INSTALLIEREN = "installieren"
 
 # Installieren

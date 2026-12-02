@@ -55,8 +55,11 @@ database/companion requirements. New Portainer stacks appear automatically. Germ
 | GitHub-Repo | Aus dem Image-Label `org.opencontainers.image.source`, sonst aus einer eingebauten Liste (Dawarich, FreshRSS, Portainer …) oder der Adresse bei `ghcr.io`. In den Optionen änderbar. |
 | Neueste Version | Je App alle 6 Stunden von GitHub (`/releases/latest`, ohne Vorabversionen; ohne Releases das höchste Versions-Tag). Ohne Anmeldung, mit ETag – eine unveränderte Antwort zählt nicht gegen das Limit von 60 Abfragen je Stunde. |
 | Zwischenversionen | Gibt es ein Update, holt sie die letzten 50 Releases und zeigt die Release-Notes aller Versionen seit der installierten. |
-| Abhängigkeiten | Nennt eine Zeile in diesen Notes einen Begleiter (PostgreSQL, Redis, MariaDB, Gotenberg, Tika …) zusammen mit einer Anforderung („requires“, „minimum“, „upgrade“ …), muss das Update in der Karte bestätigt werden. „Breaking changes“ stehen als Hinweis dabei, ebenso eine neue Hauptversion der App. |
-| Begleiter | Für Begleiter mit Hauptversion im Tag (`postgres:16`, `redis:7`) fragt sie einmal am Tag Docker Hub nach der neuesten Hauptversion und zeigt sie an – umgestellt wird nichts. |
+| Begleiter-Prüfung | Aus den Release-Notes aller Zwischenversionen liest sie, was die neue Version von Begleitern verlangt („Requires PostgreSQL 17 or newer“, „Redis 7.2+“, „PostgreSQL 13 is no longer supported“ …), und vergleicht es mit der Version im Image-Tag des laufenden Containers. Die Karte sagt klar: **muss vorher aktualisiert werden**, **wird mit aktualisiert**, **passt** oder **bitte prüfen** (keine Versionsnummer, Version nicht lesbar) – oder dass kein Begleiter aktualisiert werden muss. Client-Bibliotheken und Bot-Updates zählen nicht. |
+| Mitziehen | Muss Redis & Co. neuer sein, stellt das Update deren Image-Zeile gleich mit um – auf die neueste passende Version in der verlangten Hauptversion, in derselben Form (`redis:7.0-alpine` → `redis:7.4-alpine`, Tags von Docker Hub). |
+| Datenbank zuerst | Muss eine Datenbank (PostgreSQL, MariaDB, MySQL, MongoDB …) neuer sein, ist das Update **gesperrt**: dafür müssen die Daten umziehen, das macht die Integration (noch) nicht. Wer sicher ist, dass es nicht nötig ist, kann die Sperre in der Karte bewusst übergehen. |
+| Hinweise | „Breaking changes“ stehen als Hinweis dabei, ebenso eine neue Hauptversion der App (muss bestätigt werden). |
+| Hauptversionen | Für Begleiter mit Hauptversion im Tag (`postgres:16`, `redis:7`) fragt sie einmal am Tag Docker Hub nach der neuesten Hauptversion und zeigt sie an. |
 | Gestoppte Stacks | Portainer entfernt beim Stoppen die Container; die App bleibt trotzdem sichtbar, solange der Stack existiert. |
 | Aufräumen | Verschwindet ein Stack aus Portainer oder blendest du eine App aus, entfernt die Integration ihr Gerät – aber nur, wenn alle Portainer-Umgebungen geantwortet haben. |
 
@@ -69,9 +72,16 @@ unten):
 2. **Neues Image laden** – die App läuft dabei noch. Schlägt das fehl, bleibt alles, wie es ist.
 3. **Stack stoppen** – damit die Datenbank im Snapshot in sich stimmig ist.
 4. **Snapshot** der freigegebenen Ordner mit den Daten der App (meist `docker`), wahlweise.
-5. **Neue Version eintragen und starten** – wie „Update the stack“: nur die Image-Zeile(n) der App ändern sich
-   (auch Dienste mit demselben Image, z. B. Sidekiq). Begleiter bleiben unangetastet.
+5. **Neue Version eintragen und starten** – wie „Update the stack“: die Image-Zeile(n) der App ändern sich
+   (auch Dienste mit demselben Image, z. B. Sidekiq) und die von Begleitern, die laut Release-Notes neuer sein
+   müssen (Redis & Co., siehe oben). Alle anderen Begleiter bleiben unangetastet.
 6. **Warten, bis alles läuft** – alle Container laufen (und sind gesund), die App hat das neue Image.
+
+**Geht der Snapshot nicht** (DSM nicht erreichbar, Anmeldung abgelehnt – Passwort falsch, 2-Faktor-Code nötig,
+Adresse gesperrt –, Snapshot Replication fehlt, Snapshot abgelehnt …), **hält das Update an und fragt**: in der Karte
+steht der Grund und was zu tun ist, dazu „Update abbrechen“ oder „Ohne Snapshot fortsetzen“. Die App läuft solange
+mit der alten Version (ein schon gestoppter Stack wird dafür wieder gestartet). Ohne Antwort wird nach 15 Minuten
+abgebrochen.
 
 Geht vor Schritt 5 etwas schief, startet die App wieder mit der alten Version. Danach steht in der Karte der
 Rückweg (alte Image-Zeile, Name des Snapshots). Es läuft immer nur ein Update gleichzeitig; das Ergebnis bleibt
@@ -99,8 +109,8 @@ eingebaute Updates), den die Integration als kurzlebigen Hilfs-Container startet
 
 Danach läuft Portainer mit fester Version (z. B. `portainer/portainer-ce:2.45.4`).
 
-Aus **Einstellungen → Updates** geht es auch („Sicherung erstellen“ = Snapshot). Eine neue Hauptversion oder
-Anforderungen an Begleiter müssen aber in der Karte bestätigt werden.
+Aus **Einstellungen → Updates** geht es auch („Sicherung erstellen“ = Snapshot). Eine neue Hauptversion,
+unklare Anforderungen an Begleiter und „Datenbank zuerst“ gehen aber nur über die Karte.
 
 **Snapshot einrichten:** Optionen → **Snapshot vor Updates**: Adresse der DSM (z. B. `https://192.168.178.2:5001`),
 Benutzer mit Administratorrechten, Passwort und – bei 2-Faktor-Anmeldung – einmal der aktuelle Code. Die DSM gibt
@@ -119,13 +129,17 @@ z. B. `update.paperless_ngx_app_update`:
 - Attribute für die Karte: `image`, `neues_image`, `stack`, `container`, `repo`, `veroeffentlicht`, `weitere`
   (Begleiter samt Hauptversionen), `hinweise`, `anleitung`, `tipp`, `eigener_hinweis`, `portainer_url`, `geprueft`,
   `installierbar`, `install_aktion` (`update`, `festschreiben` oder `portainer`), `install_ziel`, `install_image`,
-  `install_grund`, `abhaengigkeiten`, `hauptversionssprung`, `zwischenversionen`, `lauf` (Fortschritt bzw. Ergebnis).
+  `install_grund`, `install_sperre`, `install_begleiter`, `begleiter_pruefung`, `abhaengigkeiten`,
+  `hauptversionssprung`, `zwischenversionen`, `lauf` (Fortschritt, Rückfrage bzw. Ergebnis).
 
 Dienste:
 
 - **`portainer_updates.pruefen`** – fragt Portainer und GitHub sofort (in der Karte der Knopf oben rechts).
 - **`portainer_updates.installieren`** – `entity_id`, optional `version` (zur Kontrolle), `snapshot` (Standard
-  `true`), `bestaetigt` (nötig bei neuer Hauptversion oder Anforderungen an Begleiter). Startet im Hintergrund.
+  `true`), `bestaetigt` (nötig bei neuer Hauptversion oder Anforderungen an Begleiter, die sich nicht sicher prüfen
+  ließen), `begleiter_uebergehen` (startet trotz „Datenbank zuerst“). Startet im Hintergrund.
+- **`portainer_updates.antworten`** – `entity_id`, `fortsetzen`: Antwort, wenn ein Update angehalten hat, weil der
+  Snapshot nicht ging (`true` = ohne Snapshot weiter, `false` = abbrechen).
 
 ## Optionen
 

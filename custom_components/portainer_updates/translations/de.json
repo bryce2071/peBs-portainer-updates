@@ -140,6 +140,9 @@
     },
     "keine_app": {
       "message": "{entity} gehört nicht zu peBs Portainer-Updates."
+    },
+    "keine_frage": {
+      "message": "Für {entity} wartet gerade keine Frage."
     }
   },
   "services": {
@@ -165,7 +168,25 @@
         },
         "bestaetigt": {
           "name": "Bestätigt",
-          "description": "Nötig bei einer neuen Hauptversion oder wenn die Release-Notes Anforderungen an Datenbank & Co. nennen."
+          "description": "Nötig bei einer neuen Hauptversion oder wenn die Release-Notes Anforderungen an Datenbank & Co. nennen, die sich nicht sicher prüfen ließen."
+        },
+        "begleiter_uebergehen": {
+          "name": "Begleiter-Sperre übergehen",
+          "description": "Nur wenn sicher ist, dass die Datenbank nicht aktualisiert werden muss: startet das Update trotz Sperre („Erst die Datenbank aktualisieren“)."
+        }
+      }
+    },
+    "antworten": {
+      "name": "Rückfrage beantworten",
+      "description": "Antwort, wenn ein laufendes Update angehalten hat, weil der Snapshot nicht ging: ohne Snapshot fortsetzen oder abbrechen. Ohne Antwort bricht das Update nach 15 Minuten ab.",
+      "fields": {
+        "entity_id": {
+          "name": "App",
+          "description": "Update-Entität der App, deren Update wartet."
+        },
+        "fortsetzen": {
+          "name": "Ohne Snapshot fortsetzen",
+          "description": "An: ohne Snapshot weitermachen. Aus: abbrechen (die App läuft mit der alten Version weiter)."
         }
       }
     }

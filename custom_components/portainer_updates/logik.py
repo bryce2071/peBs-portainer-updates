@@ -776,10 +776,9 @@ _RAUSCHEN = re.compile(r"\b(chore|bump(?:ed|s)?|dependabot|deps?)\b|^\W*$", re.I
 
 
 def abhaengigkeiten_pruefen(releases: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Stellen in den Release-Notes, die Datenbank, Redis & Co. betreffen oder „Breaking“ melden.
+    """Stellen in den Release-Notes, die „Breaking“ melden – als Hinweis vor dem Update.
 
-    Erwähnt eine Zeile einen Begleiter zusammen mit einer Anforderung („requires PostgreSQL 15“, „minimum Redis
-    version“), sperrt sie das Installieren, bis du es bestätigst. „Breaking Changes“ allein ist nur ein Hinweis.
+    Was die Notizen von Datenbank, Redis & Co. verlangen, prüft ``begleiter_pruefen`` gegen die laufenden Container.
     Abhängigkeits-Updates von Bots („Chore(deps): Bump …“) zählen nicht.
     """
     funde: list[dict[str, Any]] = []
@@ -787,21 +786,251 @@ def abhaengigkeiten_pruefen(releases: list[dict[str, Any]]) -> list[dict[str, An
     for release in releases:
         for zeile in str(release.get("notizen") or "").splitlines():
             text = re.sub(r"^[\s>*\-•#]+", "", zeile).strip()
-            if not text or _RAUSCHEN.search(text):
+            if not text or _RAUSCHEN.search(text) or not _BREAKING.search(text):
                 continue
-            begleiter = _BEGLEITER_WORTE.search(text)
-            if begleiter and _PFLICHT_WORTE.search(text):
-                art, sperrt = "begleiter", True
-            elif _BREAKING.search(text):
-                art, sperrt = "breaking", False
-            else:
-                continue
+            if _BEGLEITER_WORTE.search(text) and anforderungen_lesen(text):
+                continue  # steht bei den Begleitern
             kurz = text[:300]
             if kurz.lower() in gesehen:
                 continue
             gesehen.add(kurz.lower())
-            funde.append({"version": release.get("version"), "text": kurz, "art": art, "sperrt": sperrt})
+            funde.append({"version": release.get("version"), "text": kurz, "art": "breaking", "sperrt": False})
     return funde[:15]
+
+
+# ---------------------------------------------------------------- Begleiter: was die Release-Notes verlangen
+
+# Familie, Muster (Release-Notes und Image-Name), Anzeigename, Datenbank (neue Hauptversion = Daten umziehen)
+BEGLEITER_FAMILIEN: tuple[tuple[str, str, str, bool], ...] = (
+    ("postgres", r"postgres(?:ql)?|postgis|pgvecto[.\-]?rs|pgvector|timescale(?:db)?", "PostgreSQL", True),
+    ("mariadb", r"mariadb", "MariaDB", True),
+    ("mysql", r"mysql", "MySQL", True),
+    ("mongo", r"mongo(?:db)?", "MongoDB", True),
+    ("elasticsearch", r"elasticsearch", "Elasticsearch", True),
+    ("meilisearch", r"meilisearch", "Meilisearch", True),
+    ("redis", r"redis|valkey", "Redis", False),
+    ("gotenberg", r"gotenberg", "Gotenberg", False),
+    ("tika", r"tika", "Tika", False),
+)
+_FAMILIE_INFO = {f: (name, db) for f, _, name, db in BEGLEITER_FAMILIEN}
+
+# Versionsnummer direkt nach dem Namen: „PostgreSQL 17“, „Redis >= 7.2“, „PostgreSQL version is now 14“, „(>=14)“
+_VERSION_NACH = re.compile(
+    r"^[\s(:,]*(?:(?:server|version|versions|release|is|are|now|must|be|should|of|to|from|at|least)\s+){0,4}"
+    r"(?:>=|≥|=>|v)?\s*(\d{1,3}(?:\.\d+){0,2})(\+)?",
+    re.IGNORECASE,
+)
+_MINDESTENS = re.compile(
+    r"\b(requires?|required|requirements?|minimum|at least|or (?:newer|later|higher|above|greater)|needs?|needed|must|"
+    r"benötigt|mindestens|erfordert|upgrade|update to)\b|>=|≥",
+    re.IGNORECASE,
+)
+_NICHT_MEHR = re.compile(
+    r"no longer (?:be )?support\w*|drop(?:ped|s|ping)? support|remov\w* support|end of (?:life|support)|"
+    r"support\b[^.;]{0,60}?\b(?:dropped|removed)|not supported|unsupported|nicht mehr unterstützt",
+    re.IGNORECASE,
+)
+_VERALTET = re.compile(r"deprecat\w*|veraltet", re.IGNORECASE)
+_KEIN_SERVER = re.compile(
+    r"\b(client|library|libraries|driver|psycopg\w*|sdk|gem|npm|pip|crate|connector|adapter|orm|prisma|"
+    r"sqlalchemy)\b",
+    re.IGNORECASE,
+)
+
+
+def begleiter_familie(image: Any) -> str | None:
+    """Familie eines Begleiter-Images: 'postgis/postgis:17-3.5-alpine' → 'postgres', 'redis:7.4' → 'redis'."""
+    repo = str(image_zerlegen(image).get("repository") or "")
+    for familie, muster, _, _ in BEGLEITER_FAMILIEN:
+        if re.search(muster, repo):
+            return familie
+    return None
+
+
+def begleiter_version(tag: Any, postgis: bool = False) -> tuple[int, ...] | None:
+    """Version eines Begleiters aus dem Image-Tag: '16' → (16,), '16.4-alpine' → (16, 4), '17-3.5-alpine' → (17,),
+    'pg16-v0.2.0' → (16,); postgis=True: der PostGIS-Teil ('17-3.5-alpine' → (3, 5)). latest, alpine … → None."""
+    text = str(tag or "").lower()
+    if postgis:
+        treffer = re.match(r"^\d+(?:\.\d+)*-(\d+(?:\.\d+)*)", text)
+    else:
+        treffer = re.match(r"^(?:pg|v)?(\d+(?:\.\d+)*)", text)
+    return tuple(int(t) for t in treffer.group(1).split(".")) if treffer else None
+
+
+def anforderungen_lesen(text: str) -> list[dict[str, Any]]:
+    """Was eine Zeile der Release-Notes von Begleitern verlangt.
+
+    'Requires PostgreSQL 17 or newer' → [{familie: postgres, noetig: (17,), art: mindestens, postgis: False}];
+    'PostgreSQL 13 is no longer supported' → noetig (14,); nur „deprecated“ → art veraltet (noch kein Muss);
+    ohne Versionsnummer noetig None. Client-Bibliotheken und Bot-Updates zählen nicht.
+    """
+    if _RAUSCHEN.search(text) or _KEIN_SERVER.search(text):
+        return []
+    nicht_mehr = bool(_NICHT_MEHR.search(text))
+    mindestens = bool(_MINDESTENS.search(text)) or bool(re.search(r"\d\+", text))
+    if not (nicht_mehr or mindestens or _VERALTET.search(text)):
+        return []
+    funde: list[dict[str, Any]] = []
+    for familie, muster, _, _ in BEGLEITER_FAMILIEN:
+        treffer = re.search(rf"\b(?:{muster})\b", text, re.IGNORECASE)
+        if not treffer:
+            continue
+        zahl = _VERSION_NACH.match(text[treffer.end() : treffer.end() + 60])
+        noetig = tuple(int(t) for t in zahl.group(1).split(".")) if zahl else None
+        # „PostGIS 3.5“ meint die PostGIS-Version, „PostGIS 17“ die PostgreSQL-Version des Images
+        postgis = treffer.group(0).lower() == "postgis" and noetig is not None and noetig[0] < 9
+        if nicht_mehr:
+            art = "mindestens"
+            if noetig:
+                noetig = (noetig[0] + 1,) if len(noetig) == 1 else (noetig[0], noetig[1] + 1)
+        elif mindestens:
+            art = "mindestens"
+        else:
+            art = "veraltet"
+        funde.append({"familie": familie, "noetig": noetig, "art": art, "postgis": postgis})
+    return funde
+
+
+def _reicht(laeuft: tuple[int, ...], noetig: tuple[int, ...]) -> bool:
+    """Reicht die laufende Version? Ein Tag nur mit Hauptversion ('16') folgt deren neuester Unterversion."""
+    if len(laeuft) == 1 and laeuft[0] == noetig[0]:
+        return True
+    n = max(len(laeuft), len(noetig))
+    return laeuft + (0,) * (n - len(laeuft)) >= noetig + (0,) * (n - len(noetig))
+
+
+def _als_text(version: tuple[int, ...] | None) -> str | None:
+    return ".".join(str(t) for t in version) if version else None
+
+
+def begleiter_pruefen(releases: list[dict[str, Any]], weitere: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Verlangen die Release-Notes (aller Zwischenversionen) etwas von Datenbank, Redis & Co. – und reicht, was läuft?
+
+    Je Begleiter-Container ein Ergebnis:
+    - „muss“: die laufende Version ist zu alt. Datenbanken müssen dann zuerst umziehen („datenbank_zuerst“),
+      alles andere zieht das Update mit („mitziehen“, neues Image-Tag).
+    - „erfuellt“: die laufende Version reicht.
+    - „unklar“: keine Versionsnummer in den Notizen oder Version des Containers nicht lesbar (latest) – bitte prüfen.
+    - „hinweis“: nur „deprecated“ – noch kein Muss.
+    - „nicht_genutzt“: kein solcher Container im Stack – betrifft diese Installation nicht.
+    """
+    anforderungen: dict[str, list[dict[str, Any]]] = {}
+    for release in releases:
+        for zeile in str(release.get("notizen") or "").splitlines():
+            text = re.sub(r"^[\s>*\-•#]+", "", zeile).strip()
+            if not text or not _BEGLEITER_WORTE.search(text):
+                continue
+            for a in anforderungen_lesen(text):
+                a.update(version=release.get("version"), text=text[:300])
+                anforderungen.setdefault(a["familie"], []).append(a)
+
+    ergebnisse: list[dict[str, Any]] = []
+    for familie, liste in anforderungen.items():
+        name, datenbank = _FAMILIE_INFO[familie]
+        container = [
+            c for c in weitere if not c.get("gleiches_image") and begleiter_familie(c.get("image")) == familie
+        ]
+        if not container:
+            quelle = liste[0]
+            ergebnisse.append(
+                {
+                    "familie": familie,
+                    "name": name,
+                    "datenbank": datenbank,
+                    "container": None,
+                    "image": None,
+                    "laeuft": None,
+                    "noetig": _als_text(quelle["noetig"]),
+                    "ergebnis": "nicht_genutzt",
+                    "aktion": None,
+                    "quelle": {"version": quelle["version"], "text": quelle["text"]},
+                    "neues_image": None,
+                }
+            )
+            continue
+        for c in container:
+            ergebnisse.append(_begleiter_ergebnis(c, liste, name, datenbank, familie))
+    return ergebnisse
+
+
+def _begleiter_ergebnis(
+    c: dict[str, Any], liste: list[dict[str, Any]], name: str, datenbank: bool, familie: str
+) -> dict[str, Any]:
+    tag = image_zerlegen(c.get("image")).get("tag")
+    pflicht = [a for a in liste if a["art"] == "mindestens"]
+    ergebnis, quelle, laeuft, noetig = "erfuellt", None, None, None
+    if not pflicht:
+        ergebnis, quelle = "hinweis", liste[0]
+    else:
+        unklar = None
+        erfuellt: list[tuple[tuple[int, ...], dict[str, Any], tuple[int, ...]]] = []
+        for a in pflicht:
+            version = begleiter_version(tag, postgis=a["postgis"])
+            if a["noetig"] is None or version is None:
+                unklar = unklar or (a, version)
+                continue
+            if not _reicht(version, a["noetig"]):
+                # die höchste Anforderung zählt
+                if quelle is None or a["noetig"] > noetig:
+                    ergebnis, quelle, laeuft, noetig = "muss", a, version, a["noetig"]
+            else:
+                erfuellt.append((a["noetig"], a, version))
+        if ergebnis != "muss":
+            if unklar is not None:
+                ergebnis, quelle, laeuft = "unklar", unklar[0], unklar[1]
+                noetig = quelle["noetig"]
+            else:
+                noetig, quelle, laeuft = max(erfuellt, key=lambda e: e[0])
+    return {
+        "familie": familie,
+        "name": "PostGIS" if quelle and quelle.get("postgis") else name,
+        "datenbank": datenbank,
+        "container": c.get("name"),
+        "image": c.get("image"),
+        "laeuft": _als_text(laeuft) or (None if ergebnis == "hinweis" else str(tag or "")) or None,
+        "noetig": _als_text(noetig),
+        "ergebnis": ergebnis,
+        "aktion": ("datenbank_zuerst" if datenbank else "mitziehen") if ergebnis == "muss" else None,
+        "quelle": {"version": quelle.get("version"), "text": quelle.get("text")} if quelle else None,
+        "neues_image": None,
+    }
+
+
+def begleiter_tag(alt: Any, noetig: tuple[int, ...], tags: list[str] | None) -> str | None:
+    """Neues Tag für einen Begleiter, der eine Mindestversion braucht: gleiche Form wie bisher (Zahl der Stellen,
+    Zusatz wie -alpine), die neueste passende Version in der verlangten Hauptversion.
+
+    '7.0-alpine', (7, 2) → '7.4-alpine'; '7-alpine', (8,) → '8-alpine'; nichts Passendes → None.
+    """
+    treffer = re.match(r"^(v?)(\d+(?:\.\d+)*)(.*)$", str(alt or ""))
+    if not treffer or not tags:
+        return None
+    praefix, zahlen, zusatz = treffer.groups()
+    stellen = len(zahlen.split("."))
+    beste: tuple[tuple[int, ...], str] | None = None
+    for tag in tags:
+        t = re.match(rf"^{re.escape(praefix)}(\d+(?:\.\d+)*){re.escape(zusatz)}$", str(tag))
+        if not t:
+            continue
+        teile = tuple(int(x) for x in t.group(1).split("."))
+        if len(teile) != stellen or teile[0] != noetig[0] or not _reicht(teile, noetig):
+            continue
+        if beste is None or teile > beste[0]:
+            beste = (teile, str(tag))
+    return beste[1] if beste else None
+
+
+def begleiter_planen(pruefung: list[dict[str, Any]], hub_tags: dict[str, list[str] | None]) -> None:
+    """Für „mitziehen“: das neue Image aus den Tags auf Docker Hub (fehlt es, bleibt neues_image leer)."""
+    for b in pruefung:
+        if b.get("aktion") != "mitziehen" or not b.get("image") or not b.get("noetig"):
+            continue
+        bild = image_zerlegen(b["image"])
+        noetig = tuple(int(t) for t in str(b["noetig"]).split("."))
+        tag = begleiter_tag(bild.get("tag"), noetig, hub_tags.get(str(bild.get("repository") or "")))
+        if tag:
+            b["neues_image"] = f"{bild['basis']}:{tag}"
 
 
 def ist_hauptversionssprung(alt: Any, neu: Any) -> bool:
@@ -872,6 +1101,8 @@ def install_planen(app: dict[str, Any], snapshot_bereit: bool) -> None:
         install_ziel=None,
         install_image=None,
         install_grund=None,
+        install_begleiter=[],
+        install_sperre=None,
         snapshot_bereit=snapshot_bereit,
     )
     if image_zerlegen(app.get("image")).get("repository") in PORTAINER_IMAGES:
@@ -903,6 +1134,7 @@ def install_planen(app: dict[str, Any], snapshot_bereit: bool) -> None:
         app.update(
             installierbar=True, install_aktion="update", install_ziel=app["neueste"], install_image=app["neues_image"]
         )
+        begleiter_einplanen(app)
     elif app.get("beweglich"):
         tag = neues_tag(None, app["installiert"], app.get("neuestes_tag"), app.get("repo"))
         app.update(
@@ -911,6 +1143,33 @@ def install_planen(app: dict[str, Any], snapshot_bereit: bool) -> None:
             install_ziel=app["installiert"],
             install_image=f"{app['image_name']}:{tag}",
         )
+
+
+def begleiter_einplanen(app: dict[str, Any]) -> None:
+    """Begleiter, die laut Release-Notes neuer sein müssen: Redis & Co. zieht das Update mit (neues Image im Stack),
+    eine Datenbank muss zuerst umziehen – dann ist das Update gesperrt (bewusst übergehen geht in der Karte)."""
+    mit: list[dict[str, Any]] = []
+    sperre: list[str] = []
+    for b in app.get("begleiter_pruefung") or []:
+        if b.get("ergebnis") != "muss":
+            continue
+        quelle = b.get("quelle") or {}
+        wer = f"{app.get('name') or 'Die App'} {quelle.get('version') or app.get('neueste') or ''}".strip()
+        if b.get("aktion") == "mitziehen" and b.get("neues_image"):
+            mit.append({"container": b.get("container"), "name": b.get("name"), "alt": b["image"], "neu": b["neues_image"]})
+        elif b.get("aktion") == "mitziehen":
+            sperre.append(
+                f"{b.get('name')} ({b.get('container')}) muss mindestens {b.get('noetig')} sein, läuft aber mit "
+                f"{b.get('laeuft')} – auf Docker Hub ist kein passendes Image zu finden, bitte von Hand umstellen."
+            )
+        else:
+            sperre.append(
+                f"Erst die Datenbank aktualisieren: {wer} braucht {b.get('name')} {b.get('noetig')} oder neuer, "
+                f"{b.get('container')} läuft mit {b.get('laeuft')}. Dafür müssen die Daten umziehen – das macht die "
+                "Integration noch nicht selbst."
+            )
+    app["install_begleiter"] = mit
+    app["install_sperre"] = " ".join(sperre) or None
 
 
 def image_ersetzen(datei: str, alt: str, neu: str) -> tuple[str, int]:
