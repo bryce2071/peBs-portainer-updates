@@ -5,7 +5,8 @@
  * je App einen Aufklapp-Bereich untereinander – wie der peBs Aufklapp-Bereich: Überschrift mit Doppelpfeil rechts.
  * Aufgeklappt nur, wenn eine neuere Version da ist als die installierte; die Update-Hinweise stehen immer drin.
  * Wer einen Bereich von Hand auf- oder zuklappt, behält das auf diesem Gerät – bis die nächste Version erscheint.
- * „Aktuell“ an jeder App und „Alles aktuell“ in der Zeile oben sind grün umrahmt.
+ * Der Status steht als Farbfläche da – an jeder App und vorne in der Zeile oben: grün = aktuell,
+ * blau = Update verfügbar, magenta = neue Hauptversion (z. B. 3.x → 4.0).
  *
  * Installieren: Knopf „Update starten“ (bzw. „Feste Version eintragen“) mit Rückfrage direkt im Bereich – Snapshot ja/nein,
  * bei neuer Hauptversion oder Anforderungen an Datenbank & Co. ein Haken zum Bestätigen. Während des Updates zeigt der
@@ -23,7 +24,7 @@
   const EDITOR_TAG = "portainer-updates-karte-editor";
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.2.1";
+  const VERSION = "1.2.2";
   if (customElements.get(TAG)) return;
 
   const MARKER = "portainer_updates";
@@ -49,14 +50,30 @@
     "home-assistant/core": "mdi:home-assistant",
   };
 
+  // Farbflächen für den Status (Abzeichen an jeder App und vorne in der Zeile oben)
+  const FLAECHEN = `
+    .flaeche.aktuell { background: var(--success-color, #4caf50); }
+    .flaeche.update { background: var(--blue-color, #2196f3); }
+    .flaeche.hauptversion { background: #c026d3; }
+  `;
+
+  // aktuell (grün), update (blau), hauptversion (magenta) – oder "" ohne Fläche (nicht erreichbar, unbekannt)
+  function statusArt(st) {
+    if (!st) return "";
+    if (st.state === "off") return "aktuell";
+    if (st.state === "on") return st.attributes.hauptversionssprung ? "hauptversion" : "update";
+    return "";
+  }
+
   const STYLE = `
     :host { display: block; }
     [hidden] { display: none !important; }
     .liste, .bereich { display: flex; flex-direction: column; gap: var(--row-gap, 8px); }
     .liste { margin-top: var(--row-gap, 8px); }
     .zusammenfassung { color: var(--secondary-text-color); padding: 0 4px; }
-    .zusammenfassung .rahmen { display: inline-block; white-space: nowrap; line-height: 20px; padding: 1px 8px;
-      border: 1px solid var(--success-color, #4caf50); border-radius: 9999px; }
+    .zusammenfassung .flaeche { display: inline-block; white-space: nowrap; line-height: 20px; padding: 1px 8px;
+      border-radius: 9999px; color: #fff; font-weight: 500; }
+    ${FLAECHEN}
     .leer { color: var(--secondary-text-color); padding: 8px 4px; }
     ha-card.inhalt { padding: 12px 16px; display: flex; flex-direction: column; gap: 14px; }
     .versionen { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); gap: 4px 12px;
@@ -246,21 +263,25 @@
   // ---------- Status in der App-Überschrift ----------
 
   // Das eingebaute Entitäts-Abzeichen der Überschriften-Karte (Symbol + „Aktuell“ / „Update verfügbar“ …),
-  // eingepackt in einen Rahmen, der grün ist, solange dort „Aktuell“ steht (Zustand off).
+  // auf einer Farbfläche: grün = aktuell, blau = Update, magenta = neue Hauptversion. Schrift und Symbol sind
+  // dann weiß; ohne Fläche (nicht erreichbar, unbekannt) sieht es aus wie das eingebaute Abzeichen.
   const STATUS_STYLE = `
     :host { display: block; }
-    .rahmen { display: flex; align-items: center; box-sizing: border-box; }
-    .rahmen.aktuell { height: var(--ha-heading-badge-size, 26px); padding: 0 var(--ha-space-2, 8px);
-      border: 1px solid var(--success-color, #4caf50);
-      border-radius: var(--ha-heading-badge-border-radius, var(--ha-border-radius-pill, 9999px)); }
+    .flaeche { display: flex; align-items: center; box-sizing: border-box; }
+    .flaeche.aktuell, .flaeche.update, .flaeche.hauptversion {
+      height: var(--ha-heading-badge-size, 26px); padding: 0 var(--ha-space-2, 8px);
+      border-radius: var(--ha-heading-badge-border-radius, var(--ha-border-radius-pill, 9999px));
+      --ha-heading-badge-text-color: #fff; --ha-heading-badge-font-weight: 500; --icon-color: #fff; }
+    ${FLAECHEN}
   `;
 
   class PortainerUpdatesStatus extends HTMLElement {
     constructor() {
       super();
       this.attachShadow({ mode: "open" });
-      this._rahmen = el("div", { class: "rahmen" });
-      this.shadowRoot.append(el("style", { text: STATUS_STYLE }), this._rahmen);
+      this._flaeche = el("div", { class: "flaeche" });
+      this._art = "";
+      this.shadowRoot.append(el("style", { text: STATUS_STYLE }), this._flaeche);
     }
 
     setConfig(config) {
@@ -284,8 +305,12 @@
 
     _zeichnen() {
       if (!this._config || !this._hass) return;
-      const st = this._hass.states[this._config.entity];
-      this._rahmen.classList.toggle("aktuell", !!st && st.state === "off");
+      const art = statusArt(this._hass.states[this._config.entity]);
+      if (art !== this._art) {
+        if (this._art) this._flaeche.classList.remove(this._art);
+        if (art) this._flaeche.classList.add(art);
+        this._art = art;
+      }
       if (!this._abzeichen) {
         if (!customElements.get(EINGEBAUTES_ABZEICHEN)) {
           if (!this._warten) {
@@ -297,14 +322,20 @@
           return;
         }
         this._abzeichen = document.createElement(EINGEBAUTES_ABZEICHEN);
+        this._farbe = null;
+        this._flaeche.append(this._abzeichen);
+      }
+      // auf der Farbfläche ohne eigene Symbolfarbe, damit das Symbol weiß wird wie die Schrift
+      const farbe = art ? "none" : "state";
+      if (this._farbe !== farbe) {
+        this._farbe = farbe;
         this._abzeichen.setConfig({
           type: "entity",
           entity: this._config.entity,
           show_state: true,
           show_icon: true,
-          color: "state",
+          color: farbe,
         });
-        this._rahmen.append(this._abzeichen);
       }
       this._abzeichen.hass = this._hass;
     }
@@ -495,7 +526,7 @@
     }
 
     _zusammenfassungSetzen(alle, mitUpdate) {
-      let teil = ""; // vorne: „Alles aktuell“ (grün umrahmt) oder die Zahl der Updates
+      let teil = ""; // vorne als Farbfläche: „Alles aktuell“ (grün) oder die Zahl der Updates (blau/magenta)
       let rest = "";
       if (alle.length && alle.every((st) => st.state === "unavailable"))
         rest = "Portainer ist gerade nicht erreichbar – angezeigt wird der letzte Stand.";
@@ -508,14 +539,17 @@
         if (laeuft) rest += ` · Update läuft: ${laeuft.attributes.title || laeuft.entity_id} (${laeuft.attributes.lauf.prozent} %)`;
         else if (geprueft) rest += ` · zuletzt geprüft ${zeitpunkt(geprueft)}`;
       }
+      // magenta, sobald unter den Updates eine neue Hauptversion ist
+      const art = !mitUpdate.length
+        ? "aktuell"
+        : mitUpdate.some((st) => statusArt(st) === "hauptversion")
+          ? "hauptversion"
+          : "update";
       const z = this._zusammenfassung;
-      const sig = JSON.stringify([teil, rest, mitUpdate.length]);
+      const sig = JSON.stringify([teil, rest, art]);
       if (z._sig !== sig) {
         z._sig = sig;
-        z.replaceChildren(
-          ...(teil ? [el("span", { class: mitUpdate.length ? undefined : "rahmen", text: teil })] : []),
-          rest
-        );
+        z.replaceChildren(...(teil ? [el("span", { class: `flaeche ${art}`, text: teil })] : []), rest);
       }
       z.hidden = !(teil || rest);
     }
