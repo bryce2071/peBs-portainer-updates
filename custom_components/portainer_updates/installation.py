@@ -277,8 +277,12 @@ class _Ablauf:
         if not self.snapshot:
             if self.lauf.get("ohne_snapshot"):
                 text = f"Snapshot – ausgelassen, auf deinen Wunsch ohne Snapshot ({self.lauf['ohne_snapshot']})"
+            elif nicht_noetig:
+                text = "Snapshot – nicht nötig"
+            elif self.app.get("snapshot_aus"):
+                text = f"Snapshot – {self.app['snapshot_aus']}"
             else:
-                text = "Snapshot – nicht nötig" if nicht_noetig else "Snapshot – übersprungen (abgewählt)"
+                text = "Snapshot – ausgelassen (beim Start abgewählt)"
             self._setzen("snapshot", "uebersprungen", text)
             return
         self._setzen("snapshot", "laeuft", f"Snapshot von {', '.join(freigaben)}")

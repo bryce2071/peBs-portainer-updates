@@ -343,14 +343,16 @@ async def test_installieren_ueber_kern() -> None:
     entitaet = next(e for e in entitaeten if e._app_id == "2_dawarich")
     merkmale = entitaet.supported_features
     assert merkmale & UpdateEntityFeature.INSTALL and merkmale & UpdateEntityFeature.PROGRESS
-    assert merkmale & UpdateEntityFeature.BACKUP and merkmale & UpdateEntityFeature.RELEASE_NOTES
+    # kein Schalter „Sicherung erstellen“ (Home Assistant zeigt ihn ausgeschaltet an) – Snapshot gibt es trotzdem
+    assert not merkmale & UpdateEntityFeature.BACKUP and merkmale & UpdateEntityFeature.RELEASE_NOTES
     mealie = next(e for e in entitaeten if e._app_id == "2_mealie")  # latest → nur festschreiben, kein HA-Update
     assert mealie.supported_features == UpdateEntityFeature.RELEASE_NOTES
 
     # Fortschritt während des Laufs
     gesehen: list[tuple[bool, int | None]] = []
     kern.async_add_listener(lambda: gesehen.append((entitaet.in_progress, entitaet.update_percentage)))
-    await kern.async_installieren("2_dawarich", version="1.24.0", snapshot=True)
+    await entitaet.async_install("1.24.0", backup=False)  # aus Einstellungen → Updates
+    await hass.aufgaben[-1]
 
     lauf = kern.laeufe["2_dawarich"]
     assert lauf["status"] == "fertig" and lauf["snapshots"] == ["docker: GMT+01-2026.12.01-20.31.05"]
@@ -398,6 +400,8 @@ async def test_nur_ein_update_gleichzeitig_und_ha_dialog() -> None:
     weiter.set()
     await hass.aufgaben[-1]
     assert kern.laeufe["2_dawarich"]["status"] == "fertig" and not kern.installation_laeuft
+    schritt = next(s for s in kern.laeufe["2_dawarich"]["schritte"] if s["id"] == "snapshot")
+    assert schritt["text"] == "Snapshot – nicht eingerichtet (Optionen der Integration → Snapshot vor Updates)"
 
     mealie = next(e for e in entitaeten if e._app_id == "2_mealie")  # Stack nicht in Portainer angelegt
     with pytest.raises(HomeAssistantError, match="Nur Stacks"):

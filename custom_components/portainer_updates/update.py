@@ -133,13 +133,16 @@ class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
 
     @property
     def supported_features(self) -> UpdateEntityFeature:
-        """Installieren nur, wenn es ein Update gibt und die App ein Portainer-Stack ist; Sicherung = Snapshot."""
+        """Installieren nur, wenn es ein Update gibt und die App ein Portainer-Stack ist.
+
+        Ohne „Sicherung“-Merkmal: Den Schalter „Sicherung erstellen“ zeigt Home Assistant für solche Updates
+        ausgeschaltet an – so liefen Updates ohne Snapshot. Aus Einstellungen → Updates gibt es deshalb immer einen
+        Snapshot, sobald er eingerichtet ist; ohne Snapshot geht es nur bewusst über den Haken in der Karte.
+        """
         app = self._app or {}
         merkmale = UpdateEntityFeature.RELEASE_NOTES
         if (app.get("installierbar") and app.get("install_aktion") in ("update", "portainer")) or self.in_progress:
             merkmale |= UpdateEntityFeature.INSTALL | UpdateEntityFeature.PROGRESS
-            if app.get("snapshot_bereit"):
-                merkmale |= UpdateEntityFeature.BACKUP
         return merkmale
 
     @property
@@ -157,7 +160,14 @@ class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
         app = self._app or {}
         if app.get("install_aktion") not in ("update", "portainer"):
             raise HomeAssistantError(app.get("install_grund") or "Für diese App gibt es kein Update zum Installieren.")
-        await self.coordinator.async_installieren(self._app_id, version=version, snapshot=backup, warten=False)
+        bereit = self.coordinator.dsm_bereit
+        await self.coordinator.async_installieren(
+            self._app_id,
+            version=version,
+            snapshot=bereit,
+            warten=False,
+            snapshot_aus=None if bereit else "nicht eingerichtet (Optionen der Integration → Snapshot vor Updates)",
+        )
 
     def version_is_newer(self, latest_version: str, installed_version: str) -> bool:
         """Gleicher Vergleich wie in der Logik – auch für Build-Nummern wie 1.31.0-ls334."""

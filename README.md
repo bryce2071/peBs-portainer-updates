@@ -109,7 +109,8 @@ eingebaute Updates), den die Integration als kurzlebigen Hilfs-Container startet
 
 Danach läuft Portainer mit fester Version (z. B. `portainer/portainer-ce:2.45.4`).
 
-Aus **Einstellungen → Updates** geht es auch („Sicherung erstellen“ = Snapshot). Eine neue Hauptversion,
+Aus **Einstellungen → Updates** geht es auch – dort immer mit Snapshot, sobald er eingerichtet ist (einen Schalter
+„Sicherung erstellen“ gibt es dort nicht; ohne Snapshot geht es nur bewusst über den Haken in der Karte). Eine neue Hauptversion,
 unklare Anforderungen an Begleiter und „Datenbank zuerst“ gehen aber nur über die Karte.
 
 **Snapshot einrichten:** Optionen → **Snapshot vor Updates**: Adresse der DSM (z. B. `https://192.168.178.2:5001`),
@@ -125,7 +126,7 @@ z. B. `update.paperless_ngx_app_update`:
 
 - Zustand `on` = neuere Version da, `off` = aktuell oder übersprungen, `unknown` = Version oder Repo unbekannt.
 - `installed_version`, `latest_version`, `release_url`, Release-Notes im Update-Dialog.
-- Installieren mit Fortschritt (`in_progress`, `update_percentage`), Sicherung = Snapshot.
+- Installieren mit Fortschritt (`in_progress`, `update_percentage`), immer mit Snapshot (sofern eingerichtet).
 - Attribute für die Karte: `image`, `neues_image`, `stack`, `container`, `repo`, `veroeffentlicht`, `weitere`
   (Begleiter samt Hauptversionen), `hinweise`, `anleitung`, `tipp`, `eigener_hinweis`, `portainer_url`, `geprueft`,
   `installierbar`, `install_aktion` (`update`, `festschreiben` oder `portainer`), `install_ziel`, `install_image`,

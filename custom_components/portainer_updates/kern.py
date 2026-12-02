@@ -285,6 +285,7 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         bestaetigt: bool = False,
         warten: bool = True,
         begleiter_uebergehen: bool = False,
+        snapshot_aus: str | None = None,
     ) -> None:
         """Update (oder feste Version) für eine App starten – mit den Sicherungen aus der Karte."""
         if self.installation_laeuft:
@@ -318,7 +319,7 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         installation: Installation | PortainerInstallation
         if app.get("install_aktion") == "portainer":
             installation = PortainerInstallation(
-                app=dict(app),
+                app=dict(app, snapshot_aus=snapshot_aus),
                 portainer=self.portainer,
                 hub=self.hub,
                 dsm=self._dsm() if braucht_snapshot else None,
@@ -329,7 +330,7 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
             )
         else:
             installation = Installation(
-                app=dict(app),
+                app=dict(app, snapshot_aus=snapshot_aus),
                 portainer=self.portainer,
                 dsm=self._dsm() if braucht_snapshot else None,
                 snapshot=braucht_snapshot,

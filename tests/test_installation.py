@@ -348,7 +348,7 @@ async def test_ohne_snapshot() -> None:
     lauf = await Lauf(portainer, None, snapshot=False).ausfuehren()
     assert lauf["status"] == "fertig"
     schritt = next(s for s in lauf["schritte"] if s["id"] == "snapshot")
-    assert schritt == {"id": "snapshot", "text": "Snapshot – übersprungen (abgewählt)", "status": "uebersprungen"}
+    assert schritt == {"id": "snapshot", "text": "Snapshot – ausgelassen (beim Start abgewählt)", "status": "uebersprungen"}
 
 
 async def test_vorab_pruefungen() -> None:
