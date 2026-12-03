@@ -4,6 +4,8 @@ Zeigt für **jede App in Portainer**, welche Version läuft und ob es auf GitHub
 gibt – als Update-Entität (Einstellungen → Updates, mit Release-Notes und „Überspringen“) und in einer eigenen
 **Karte**: je App ein Aufklapp-Bereich untereinander, aufgeklappt nur, wenn eine neuere Version da ist. Die
 Update-Anleitung mit der konkreten neuen Image-Zeile steht immer drin. Neue Stacks in Portainer erscheinen von selbst.
+Gibt es neue Versionen, steht ihre **Anzahl im Tab-Titel** des Dashboards, auf dem die Karte liegt – so sieht man sie
+auch von den anderen Tabs aus.
 
 Das **Update selbst** startest du nur in der Karte (unter Einstellungen → Updates steht ein Link dorthin): neues Image laden,
 Stack stoppen, **Snapshot** vom docker-Ordner (Synology Snapshot Replication), neue Version eintragen, starten und
@@ -13,7 +15,8 @@ Hauptversionen der Begleiter-Container.
 
 *English: Shows for every app in Portainer which version is running and whether GitHub has a newer stable
 release – as update entities (with release notes and skip) and in a card with one collapsible section per app,
-expanded only when an update is available. Updates are installed from the card only (pull, stop, Synology
+expanded only when an update is available; the number of available updates is shown in the dashboard tab title.
+Updates are installed from the card only (pull, stop, Synology
 snapshot, change the image line, redeploy, wait) with a progress display; Portainer itself is updated through
 Portainer's official updater container. Release notes of all intermediate versions are scanned for
 database/companion requirements. New Portainer stacks appear automatically. German user interface.*
@@ -43,7 +46,12 @@ database/companion requirements. New Portainer stacks appear automatically. Germ
    ```
 
    Optional: `icon`, `stil: subtitle` (kleinere App-Überschriften), `sortierung: name` (statt „Apps mit Update
-   zuerst“), `nur_updates: true` (nur Apps mit neuer Version). Alles auch im visuellen Editor.
+   zuerst“), `nur_updates: true` (nur Apps mit neuer Version), `anzahl_im_tab: false` (keine Zahl im Tab-Titel).
+   Alles auch im visuellen Editor.
+
+   **Anzahl im Tab-Titel:** Gibt es neue Versionen, steht ihre Zahl als kleine Farbfläche hinter dem Titel des Tabs,
+   auf dem die Karte liegt – blau, magenta, sobald eine neue Hauptversion dabei ist. Sie erscheint und verschwindet
+   von selbst, auch während ein anderer Tab offen ist; im Bearbeiten-Modus des Dashboards wird sie nicht angezeigt.
 
 ## So arbeitet die Integration
 

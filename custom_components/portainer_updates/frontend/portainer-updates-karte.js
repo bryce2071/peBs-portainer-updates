@@ -18,6 +18,8 @@
  * Geht der Snapshot nicht, hält das Update an: Grund, „Update abbrechen“ oder „Ohne Snapshot fortsetzen“.
  * Updates starten nur hier: Im Update-Dialog von Home Assistant gibt es kein „Installieren“, dafür oben einen Link
  * hierher – die Karte meldet dafür einmal je Aufruf, auf welcher Seite sie steht.
+ * Anzahl im Tab-Titel: Gibt es neue Versionen, steht ihre Zahl als Farbfläche hinter dem Titel des Tabs, auf dem die
+ * Karte liegt (blau, magenta mit neuer Hauptversion) – auch, solange ein anderer Tab offen ist.
  *
  * type: custom:portainer-updates-karte
  * titel: App-Updates            # optional
@@ -25,13 +27,14 @@
  * stil: title                   # optional, title (groß) oder subtitle (klein) für die App-Überschriften
  * sortierung: updates_zuerst    # optional, updates_zuerst oder name
  * nur_updates: false            # optional, true = nur Apps mit neuer Version zeigen
+ * anzahl_im_tab: true           # optional, false = keine Zahl im Tab-Titel
  */
 (() => {
   const TAG = "portainer-updates-karte";
   const EDITOR_TAG = "portainer-updates-karte-editor";
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.5.0";
+  const VERSION = "1.6.0";
   if (customElements.get(TAG)) return;
 
   const MARKER = "portainer_updates";
@@ -58,11 +61,16 @@
     "home-assistant/core": "mdi:home-assistant",
   };
 
-  // Farbflächen für den Status (Abzeichen an jeder App und vorne in der Zeile oben)
+  // Farbflächen für den Status (Abzeichen an jeder App, vorne in der Zeile oben und die Zahl im Tab-Titel)
+  const FARBEN = {
+    aktuell: "var(--success-color, #4caf50)",
+    update: "var(--blue-color, #2196f3)",
+    hauptversion: "#c026d3",
+  };
   const FLAECHEN = `
-    .flaeche.aktuell { background: var(--success-color, #4caf50); }
-    .flaeche.update { background: var(--blue-color, #2196f3); }
-    .flaeche.hauptversion { background: #c026d3; }
+    .flaeche.aktuell { background: ${FARBEN.aktuell}; }
+    .flaeche.update { background: ${FARBEN.update}; }
+    .flaeche.hauptversion { background: ${FARBEN.hauptversion}; }
   `;
 
   // aktuell (grün), update (blau), hauptversion (magenta) – oder "" ohne Fläche (nicht erreichbar, unbekannt)
@@ -71,6 +79,25 @@
     if (st.state === "off") return "aktuell";
     if (st.state === "on") return st.attributes.hauptversionssprung ? "hauptversion" : "update";
     return "";
+  }
+
+  // Update-Entitäten der Integration: über die Plattform im Entitäten-Register (auch wenn gerade nicht verfügbar),
+  // sonst am Kennzeichen-Attribut. Neu gesucht wird nur, wenn sich das Register ändert.
+  const _idsJeRegister = new WeakMap();
+  function updateIds(hass) {
+    const register = hass.entities;
+    if (register && _idsJeRegister.has(register)) return _idsJeRegister.get(register);
+    let ids = register
+      ? Object.keys(register).filter((id) => id.startsWith("update.") && register[id].platform === MARKER)
+      : [];
+    if (!ids.length) {
+      ids = Object.keys(hass.states || {}).filter((id) => {
+        const st = hass.states[id];
+        return id.startsWith("update.") && st.attributes && st.attributes[MARKER] === true;
+      });
+    }
+    if (register) _idsJeRegister.set(register, ids);
+    return ids;
   }
 
   const STYLE = `
@@ -536,23 +563,8 @@
       if (this._hass && e.hass !== this._hass) e.hass = this._hass;
     }
 
-    // Entitäten der Integration: über die Plattform im Entitäten-Register (auch wenn gerade nicht verfügbar),
-    // sonst am Kennzeichen-Attribut. Neu gesucht wird nur, wenn sich das Register ändert.
     _ids() {
-      const register = this._hass.entities;
-      if (register && register === this._registerStand && this._idsStand) return this._idsStand;
-      let ids = register
-        ? Object.keys(register).filter((id) => id.startsWith("update.") && register[id].platform === MARKER)
-        : [];
-      if (!ids.length) {
-        ids = Object.keys(this._hass.states).filter((id) => {
-          const st = this._hass.states[id];
-          return id.startsWith("update.") && st.attributes && st.attributes[MARKER] === true;
-        });
-      }
-      this._registerStand = register;
-      this._idsStand = ids;
-      return ids;
+      return updateIds(this._hass);
     }
 
     _apps() {
@@ -1492,6 +1504,7 @@
       },
     },
     { name: "nur_updates", selector: { boolean: {} } },
+    { name: "anzahl_im_tab", selector: { boolean: {} } },
   ];
   const BESCHRIFTUNG = {
     titel: "Überschrift",
@@ -1499,6 +1512,7 @@
     stil: "Größe der App-Überschriften",
     sortierung: "Reihenfolge",
     nur_updates: "Nur Apps mit neuer Version zeigen",
+    anzahl_im_tab: "Anzahl der Updates im Tab-Titel zeigen",
   };
 
   class PortainerUpdatesKarteEditor extends HTMLElement {
@@ -1527,10 +1541,157 @@
       }
       this._form.hass = this._hass;
       this._form.schema = SCHEMA;
-      this._form.data = { sortierung: "updates_zuerst", stil: "title", ...this._config };
+      this._form.data = { sortierung: "updates_zuerst", stil: "title", anzahl_im_tab: true, ...this._config };
     }
   }
 
+  // ---------- Anzahl im Tab-Titel ----------
+  //
+  // Gibt es neue Versionen, steht ihre Zahl als kleine Farbfläche hinter dem Titel des Tabs, auf dem die Karte liegt:
+  // blau, magenta, sobald eine neue Hauptversion dabei ist – wie in der Karte. Ohne Updates ist sie weg.
+  // Die Karte selbst entsteht erst, wenn ihr Tab offen ist. Deshalb hängt sich das Skript (es wird auf allen Seiten
+  // geladen) an die Kopfzeile der Dashboards (hui-root): Nach jeder Aktualisierung dort – also auch bei jeder neuen
+  // oder installierten Version – sucht es die Tabs, auf denen die Karte liegt, und setzt die Zahl. Im
+  // Bearbeiten-Modus bleibt die Kopfzeile, wie sie ist. Abschalten an der Karte: anzahl_im_tab: false.
+
+  const DASHBOARD_TAG = "hui-root";
+  const TAB_ELEMENT = "ha-tab-group-tab";
+  const ZAHL_KLASSE = "portainer-updates-anzahl";
+  const EINGEHAENGT = Symbol.for("portainer_updates.anzahl_im_tab"); // an der Klasse: schon eingehängt
+  const ZAHL_GESETZT = Symbol("zahl_gesetzt"); // an einer Kopfzeile: steht irgendwo eine Zahl?
+  const _tabsJeKonfig = new WeakMap(); // Dashboard-Konfiguration → Nummern der Tabs mit Zahl
+  let _fehlerGemeldet = false;
+
+  // Alle Karten dieser Art in einem Teil der Dashboard-Konfiguration – auch in Stapeln, Aufklapp-Bereichen & Co.
+  function kartenIn(wert, gefunden = [], tiefe = 0) {
+    if (!wert || typeof wert !== "object" || tiefe > 40) return gefunden;
+    if (Array.isArray(wert)) {
+      for (const teil of wert) kartenIn(teil, gefunden, tiefe + 1);
+    } else if (wert.type === `custom:${TAG}`) {
+      gefunden.push(wert);
+    } else {
+      for (const teil of Object.values(wert)) kartenIn(teil, gefunden, tiefe + 1);
+    }
+    return gefunden;
+  }
+
+  // Nummern der Tabs mit der Karte – außer, sie ist dort abgeschaltet. Neu gesucht nur bei neuer Konfiguration.
+  function tabsMitZahl(konfig) {
+    let tabs = _tabsJeKonfig.get(konfig);
+    if (!tabs) {
+      tabs = [];
+      (konfig.views || []).forEach((view, i) => {
+        if (kartenIn(view).some((k) => k.anzahl_im_tab !== false)) tabs.push(i);
+      });
+      _tabsJeKonfig.set(konfig, tabs);
+    }
+    return tabs;
+  }
+
+  // Apps mit neuer Version und die Farbe dafür – magenta, sobald eine neue Hauptversion dabei ist
+  function neueVersionen(hass) {
+    let anzahl = 0;
+    let art = "update";
+    for (const id of updateIds(hass)) {
+      const a = statusArt(hass.states[id]);
+      if (a !== "update" && a !== "hauptversion") continue;
+      anzahl += 1;
+      if (a === "hauptversion") art = "hauptversion";
+    }
+    return { anzahl, art };
+  }
+
+  // Nummer des Views zu einem Tab: Attribut panel, sonst data-path (= Pfad des Views)
+  function tabNummer(tab, views) {
+    const panel = tab.getAttribute("panel");
+    if (panel !== null && /^\d+$/.test(panel)) return Number(panel);
+    const pfad = tab.getAttribute("data-path");
+    return pfad === null ? -1 : views.findIndex((v, i) => String(v.path || i) === pfad);
+  }
+
+  function neueZahl() {
+    const zahl = document.createElement("span");
+    zahl.className = ZAHL_KLASSE;
+    Object.assign(zahl.style, {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      boxSizing: "border-box",
+      minWidth: "20px",
+      height: "20px",
+      padding: "0 6px",
+      marginInlineStart: "8px",
+      borderRadius: "10px",
+      color: "#fff",
+      fontSize: "12px",
+      fontWeight: "600",
+      lineHeight: "1",
+      fontVariantNumeric: "tabular-nums",
+      verticalAlign: "middle",
+    });
+    return zahl;
+  }
+
+  // Nur ändern, was sich geändert hat – jede Änderung im Tab lässt die Tab-Leiste nachrechnen
+  function zahlFuellen(zahl, anzahl, art) {
+    const text = String(anzahl);
+    if (zahl.textContent !== text) {
+      zahl.textContent = text;
+      zahl.title = anzahl === 1 ? "1 Update verfügbar" : `${anzahl} Updates verfügbar`;
+    }
+    if (zahl.dataset.art !== art) {
+      zahl.dataset.art = art;
+      zahl.style.background = FARBEN[art];
+    }
+  }
+
+  function anzahlImTabSetzen(kopfzeile) {
+    const lovelace = kopfzeile.lovelace;
+    const hass = kopfzeile.hass;
+    const schatten = kopfzeile.shadowRoot;
+    if (!lovelace || !lovelace.config || !hass || !schatten) return;
+    const tabs = tabsMitZahl(lovelace.config);
+    if (!tabs.length && !kopfzeile[ZAHL_GESETZT]) return; // kein Tab mit der Karte, keine Zahl von vorher
+    const { anzahl, art } = lovelace.editMode ? { anzahl: 0, art: "update" } : neueVersionen(hass);
+    const views = lovelace.config.views || [];
+    let gesetzt = false;
+    for (const tab of schatten.querySelectorAll(TAB_ELEMENT)) {
+      let zahl = tab.querySelector(`:scope > .${ZAHL_KLASSE}`);
+      if (anzahl > 0 && tabs.includes(tabNummer(tab, views))) {
+        if (!zahl) tab.append((zahl = neueZahl()));
+        zahlFuellen(zahl, anzahl, art);
+        gesetzt = true;
+      } else if (zahl) {
+        zahl.remove();
+      }
+    }
+    kopfzeile[ZAHL_GESETZT] = gesetzt;
+  }
+
+  // Einmal je Seite einhängen, sobald es die Kopfzeile gibt – auch wenn das Skript doppelt geladen wird
+  function anzahlImTabEinhaengen() {
+    customElements.whenDefined(DASHBOARD_TAG).then(() => {
+      const klasse = customElements.get(DASHBOARD_TAG);
+      const proto = klasse && klasse.prototype;
+      if (!proto || proto[EINGEHAENGT]) return;
+      proto[EINGEHAENGT] = true;
+      const vorher = proto.updated;
+      proto.updated = function (geaendert) {
+        if (typeof vorher === "function") vorher.call(this, geaendert);
+        try {
+          anzahlImTabSetzen(this);
+        } catch (err) {
+          // Die Kopfzeile darf nie an der Zahl scheitern – Fehler nur einmal melden
+          if (!_fehlerGemeldet) {
+            _fehlerGemeldet = true;
+            console.warn("peBs Portainer-Updates: Anzahl im Tab-Titel nicht möglich", err);
+          }
+        }
+      };
+    });
+  }
+
+  anzahlImTabEinhaengen();
   if (!customElements.get(STATUS_TAG)) customElements.define(STATUS_TAG, PortainerUpdatesStatus);
   customElements.define(TAG, PortainerUpdatesKarte);
   if (!customElements.get(EDITOR_TAG)) customElements.define(EDITOR_TAG, PortainerUpdatesKarteEditor);
