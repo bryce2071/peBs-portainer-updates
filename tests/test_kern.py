@@ -18,6 +18,7 @@ from portainer_updates.const import (
     CONF_SCHLUESSEL,
     CONF_SSL_PRUEFEN,
     CONF_URL,
+    DOMAIN,
     OPT_APPS,
 )
 from portainer_updates.kern import PortainerUpdatesKern
@@ -255,6 +256,24 @@ async def test_gestoppter_stack_bleibt() -> None:
     nas.stacks = [s for s in nas.stacks if s["Name"] != "dawarich"]
     await kern.async_refresh()
     assert "2_dawarich" not in kern.data["apps"]
+
+
+async def test_hilfs_container_wird_keine_app() -> None:
+    """Nie gestarteter Container ohne Stack (z. B. zum Nachsehen in einem Volume) – keine zweite „Mealie“."""
+    nas = Nas()
+    hilfe = container("volcheck_tmp3", "ghcr.io/mealie-recipes/mealie:v3.32.0")
+    hilfe.update(State="created", Status="Created")
+    nas.container.append(hilfe)
+    hass, eintrag, kern = kern_bauen(nas)
+    # Gerät, das eine ältere Version für ihn angelegt hatte
+    hass.geraete.anlegen(eintrag.entry_id, {(DOMAIN, "2_volcheck_tmp3")})
+    await kern.async_refresh()
+    assert sorted(kern.data["apps"]) == ALLE
+    entitaeten: list[Any] = []
+    await update_plattform.async_setup_entry(hass, eintrag, entitaeten.extend)
+    assert sorted(e._app_id for e in entitaeten) == ALLE
+    kennungen = {k for g in hass.geraete.geraete.values() for _, k in g.identifiers}
+    assert "2_volcheck_tmp3" not in kennungen  # beim ersten vollständigen Abgleich aufgeräumt
 
 
 class SchreibPortainer:

@@ -233,6 +233,30 @@ def test_nur_helfer_im_stack() -> None:
     assert apps["2_nurdb"]["container"] == "db" and apps["2_nurdb"]["repo"] is None
 
 
+def mit_zustand(eintrag: dict, zustand: str) -> dict:
+    eintrag["daten"]["State"] = zustand
+    return eintrag
+
+
+def test_nie_gestartete_einzel_container_sind_keine_app() -> None:
+    # Hilfs-Container mit dem Image von Mealie, nie gestartet (z. B. um in ein Volume zu schauen)
+    hilfe = mit_zustand(container("volcheck_tmp3", "ghcr.io/mealie-recipes/mealie:v3.32.0"), "created")
+    apps = logik.apps_bilden(portainer_beispiel() + [hilfe])
+    assert sorted(apps) == ["2_dawarich", "2_freshrss", "2_mealie", "2_paperlessngx", "2_portainer"]
+    assert [a["name"] for a in apps.values()].count("Mealie") == 1
+
+    # lief schon einmal (gestoppt) → bleibt eine App, mit Hinweis
+    gestoppt = mit_zustand(container("tool", "example/tool:1.0.0"), "exited")
+    assert logik.apps_bilden([gestoppt])["2_tool"]["zustand"] == "exited"
+
+    # Container eines Stacks zählen auch, solange sie erst angelegt sind
+    neu = [
+        mit_zustand(container("neu-app-1", "ghcr.io/a/neu:1.0.0", "neu", "app"), "created"),
+        mit_zustand(container("neu-db-1", "postgres:16", "neu", "db"), "created"),
+    ]
+    assert logik.apps_bilden(neu)["2_neu"]["container"] == "neu-app-1"
+
+
 # ---------------------------------------------------------------- GitHub
 
 

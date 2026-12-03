@@ -34,7 +34,7 @@
   const EDITOR_TAG = "portainer-updates-karte-editor";
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.6.0";
+  const VERSION = "1.6.1";
   if (customElements.get(TAG)) return;
 
   const MARKER = "portainer_updates";

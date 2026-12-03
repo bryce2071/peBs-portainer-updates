@@ -57,7 +57,7 @@ database/companion requirements. New Portainer stacks appear automatically. Germ
 
 | Schritt | Wie |
 | --- | --- |
-| Apps finden | Alle 15 Minuten fragt sie Portainer nach allen Containern (auch gestoppten). Je Compose-Stack entsteht eine App, Container ohne Stack sind je eine eigene App. |
+| Apps finden | Alle 15 Minuten fragt sie Portainer nach allen Containern (auch gestoppten). Je Compose-Stack entsteht eine App, Container ohne Stack sind je eine eigene App – außer sie wurden nie gestartet (Zustand „created“, z. B. ein kurz angelegter Hilfs-Container, um in ein Volume zu schauen). |
 | Haupt-Container | Datenbanken, Caches und Hilfsdienste (postgres, redis, gotenberg, tika …) zählen als Begleiter. Haupt-Container ist der Container mit GitHub-Repo, der nach App klingt (`…app`, `webserver` …). In den Optionen änderbar. |
 | Installierte Version | Aus dem Image-Tag (`3.5.1`, `v3.31.0`). Bei `latest` oder nur Hauptversion (`:3`) aus dem Image-Label `org.opencontainers.image.version`. |
 | GitHub-Repo | Aus dem Image-Label `org.opencontainers.image.source`, sonst aus einer eingebauten Liste (Dawarich, FreshRSS, Portainer …) oder der Adresse bei `ghcr.io`. In den Optionen änderbar. |

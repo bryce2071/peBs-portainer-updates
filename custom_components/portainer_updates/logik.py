@@ -398,10 +398,23 @@ def gestoppte_behalten(
             apps[app_id] = kopie
 
 
+def nie_gestartet_ohne_stack(c: dict[str, Any]) -> bool:
+    """Container ohne Stack, der nie lief (Zustand „created“) – keine App, sondern ein Hilfs-Container.
+
+    So einer entsteht z. B., wenn man kurz in ein Volume schauen will (``docker create`` mit dem Image einer App).
+    Er trägt das Image der App und erschiene sonst als zweite App gleichen Namens. Container eines Stacks zählen
+    weiter (beim Anlegen eines Stacks sind sie kurz „created“), ebenso gestoppte Container („exited“) – die liefen
+    schon einmal.
+    """
+    return not c.get("projekt") and c.get("zustand") == "created"
+
+
 def apps_bilden(
     container: list[dict[str, Any]], optionen: dict[str, dict[str, Any]] | None = None
 ) -> dict[str, dict[str, Any]]:
     """Container aus Portainer → Apps (je Compose-Stack eine, sonst je Container eine).
+
+    Container ohne Stack, die nie gestartet wurden, sind keine App (siehe ``nie_gestartet_ohne_stack``).
 
     ``container``: [{"umgebung": {"id", "name"}, "daten": <Eintrag aus /docker/containers/json>}, …]
     ``optionen``: je App-ID {"repo", "haupt", "name", "aus", "hinweis"} aus den Optionen der Integration.
@@ -410,6 +423,8 @@ def apps_bilden(
     gruppen: dict[str, list[dict[str, Any]]] = {}
     for eintrag in container:
         c = _container_eintrag(eintrag.get("umgebung") or {}, eintrag.get("daten") or {})
+        if nie_gestartet_ohne_stack(c):
+            continue
         schluessel = c["projekt"] or c["name"]
         app_id = slug(f"{c['umgebung_id']}_{schluessel}")
         gruppen.setdefault(app_id, []).append(c)
