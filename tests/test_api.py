@@ -210,7 +210,7 @@ async def test_dsm_anmeldung_mit_code_und_geraetefreigabe() -> None:
         return Antwort(200, {"success": True})
 
     sitzung = dsm_sitzung(entry)
-    dsm = api.DsmApi(sitzung, "192.168.178.2:7106/", "peter", "geheimes-passwort")
+    dsm = api.DsmApi(sitzung, "192.168.178.2:7106/", "admin", "geheimes-passwort")
     assert dsm.url == "https://192.168.178.2:7106"
     with pytest.raises(api.DsmAnmeldungFehler) as fehler:
         await dsm.anmelden()
@@ -226,7 +226,7 @@ async def test_dsm_anmeldung_mit_code_und_geraetefreigabe() -> None:
     assert sitzung.anfragen[-1]["data"]["method"] == "logout"
 
     # später: nur mit Gerätefreigabe, ohne Code
-    spaeter = api.DsmApi(sitzung, "https://192.168.178.2:7106", "peter", "geheimes-passwort", "did-xyz")
+    spaeter = api.DsmApi(sitzung, "https://192.168.178.2:7106", "admin", "geheimes-passwort", "did-xyz")
     await spaeter.anmelden()
     login = [a for a in sitzung.anfragen if a["data"].get("method") == "login"][-1]["data"]
     assert login["device_id"] == "did-xyz" and "otp_code" not in login
@@ -236,7 +236,7 @@ async def test_dsm_anmeldung_mit_code_und_geraetefreigabe() -> None:
 
 async def test_dsm_fehler() -> None:
     sitzung = dsm_sitzung(lambda anfrage: Antwort(200, {"success": False, "error": {"code": 407}}))
-    dsm = api.DsmApi(sitzung, "https://nas:7106", "peter", "pw")
+    dsm = api.DsmApi(sitzung, "https://nas:7106", "admin", "pw")
     with pytest.raises(api.DsmAnmeldungFehler, match="gesperrt"):
         await dsm.anmelden()
     with pytest.raises(api.DsmFehler, match="nicht angemeldet"):
@@ -246,12 +246,12 @@ async def test_dsm_fehler() -> None:
     ohne = Sitzung()
     ohne.antworten["POST /webapi/query.cgi"] = Antwort(200, {"success": True, "data": {}})
     with pytest.raises(api.DsmFehler, match="Snapshot Replication"):
-        await api.DsmApi(ohne, "https://nas:7106", "peter", "pw").snapshot_verfuegbar()
+        await api.DsmApi(ohne, "https://nas:7106", "admin", "pw").snapshot_verfuegbar()
 
     weg = Sitzung()
     weg.antworten["POST /webapi/query.cgi"] = ClientConnectionError("weg")
     with pytest.raises(api.DsmFehler, match="nicht erreichbar"):
-        await api.DsmApi(weg, "https://nas:7106", "peter", "pw").anmelden()
+        await api.DsmApi(weg, "https://nas:7106", "admin", "pw").anmelden()
 
 
 async def test_docker_hub_hauptversion() -> None:

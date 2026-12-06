@@ -149,7 +149,7 @@ async def test_dsm_zugang() -> None:
     form = await flow.async_step_dsm()
     assert form["step_id"] == "dsm" and "entfernen" not in form["data_schema"].felder
     assert form["description_placeholders"]["stand"] == "Noch nicht eingerichtet."
-    eingabe = {"dsm_url": "192.168.178.2:7106", "dsm_benutzer": "peter", "dsm_ssl": False}
+    eingabe = {"dsm_url": "192.168.178.2:7106", "dsm_benutzer": "admin", "dsm_ssl": False}
 
     assert (await flow.async_step_dsm(eingabe))["errors"] == {"dsm_passwort": "passwort_fehlt"}
     assert anmeldungen == []  # ohne Passwort kein Versuch
@@ -168,7 +168,7 @@ async def test_dsm_zugang() -> None:
     assert anmeldungen[-1]["otp_code"] == "123456" and anmeldungen[-1]["enable_device_token"] == "yes"
     assert {k: v for k, v in eintrag.data.items() if k.startswith("dsm_")} == {
         "dsm_url": "https://192.168.178.2:7106",
-        "dsm_benutzer": "peter",
+        "dsm_benutzer": "admin",
         "dsm_passwort": "richtig",
         "dsm_geraet": "did-1",
         "dsm_ssl": False,
@@ -203,7 +203,7 @@ async def test_dsm_ohne_snapshot_paket() -> None:
     flow.hass = hass
     flow.config_entry = eintrag
     form = await flow.async_step_dsm(
-        {"dsm_url": "https://nas:7106", "dsm_benutzer": "peter", "dsm_passwort": "richtig", "code": "123456"}
+        {"dsm_url": "https://nas:7106", "dsm_benutzer": "admin", "dsm_passwort": "richtig", "code": "123456"}
     )
     assert form["errors"] == {"base": "dsm_fehler"}
     assert "Snapshot Replication" in form["description_placeholders"]["details"]
