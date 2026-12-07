@@ -34,7 +34,7 @@
   const EDITOR_TAG = "portainer-updates-karte-editor";
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.6.1";
+  const VERSION = "1.7.0";
   if (customElements.get(TAG)) return;
 
   const MARKER = "portainer_updates";
@@ -110,6 +110,18 @@
       border-radius: 9999px; color: #fff; font-weight: 500; }
     ${FLAECHEN}
     .leer { color: var(--secondary-text-color); padding: 8px 4px; }
+    .hilfen { margin-top: var(--row-gap, 8px); display: flex; flex-direction: column; gap: 6px; }
+    details.pebs-hilfe { border: 1px dashed var(--divider-color); border-radius: 10px; padding: 6px 10px; }
+    details.pebs-hilfe > summary { cursor: pointer; list-style: none; display: flex; gap: 6px; align-items: center; color: var(--primary-color); font-size: 0.92em; font-weight: 500; }
+    details.pebs-hilfe > summary::-webkit-details-marker { display: none; }
+    details.pebs-hilfe > summary ha-icon { --mdc-icon-size: 18px; flex: none; }
+    details.pebs-hilfe .pebs-hilfe-pfeil { margin-left: auto; transition: transform .2s; }
+    details.pebs-hilfe[open] .pebs-hilfe-pfeil { transform: rotate(180deg); }
+    .pebs-hilfe-text { font-size: 0.9em; line-height: 1.45; padding-top: 6px; color: var(--primary-text-color); }
+    .pebs-hilfe-text ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
+    .pebs-hilfe-text li { margin: 0; }
+    .pebs-hilfe-text p { margin: 6px 0 0; }
+    .pebs-hilfe-text b { font-weight: 600; }
     ha-card.inhalt { padding: 12px 16px; display: flex; flex-direction: column; gap: 14px; }
     .versionen { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); gap: 4px 12px;
       align-items: baseline; }
@@ -534,10 +546,52 @@
       root.append(el("style", { text: STYLE }));
       this._kopf = this._neueUeberschrift();
       this._zusammenfassung = el("div", { class: "zusammenfassung" });
+      this._hilfen = el("div", { class: "hilfen" });
+      this._hilfen.innerHTML = this._hilfeAllgemein() + this._hilfeUpdate();
       this._liste = el("div", { class: "liste" });
-      root.append(this._kopf, this._zusammenfassung, this._liste);
+      root.append(this._kopf, this._zusammenfassung, this._hilfen, this._liste);
       this._bereiche.clear();
       this._kopfSig = null;
+    }
+
+    // ---------- Erklärungen ----------
+
+    /* Zugeklappte Erklärung; ob offen oder zu, bleibt beim Neuaufbau erhalten. Leere Punkte (false, "") fallen weg. */
+    _hilfe(key, titel, punkte, nachsatz = "") {
+      if (!this._hilfeOffen) {
+        this._hilfeOffen = new Set();
+        const wurzel = this.shadowRoot || this;
+        // Der Klick merkt den neuen Zustand sofort (falls gleich neu aufgebaut wird), „toggle“ gleicht danach ab.
+        wurzel.addEventListener("click", (ev) => {
+          const d = ev.target.closest ? ev.target.closest("summary")?.parentElement : null;
+          if (d?.dataset?.hilfe) { if (d.open) this._hilfeOffen.delete(d.dataset.hilfe); else this._hilfeOffen.add(d.dataset.hilfe); }
+        }, true);
+        wurzel.addEventListener("toggle", (ev) => {
+          const d = ev.target;
+          if (d?.dataset?.hilfe) { if (d.open) this._hilfeOffen.add(d.dataset.hilfe); else this._hilfeOffen.delete(d.dataset.hilfe); }
+        }, true);
+      }
+      return `<details class="pebs-hilfe" data-hilfe="${key}"${this._hilfeOffen.has(key) ? " open" : ""}><summary><ha-icon icon="mdi:help-circle-outline"></ha-icon><span>${titel}</span><ha-icon class="pebs-hilfe-pfeil" icon="mdi:chevron-down"></ha-icon></summary><div class="pebs-hilfe-text"><ul>${punkte.filter(Boolean).map((p) => `<li>${p}</li>`).join("")}</ul>${nachsatz ? `<p>${nachsatz}</p>` : ""}</div></details>`;
+    }
+
+    _hilfeAllgemein() {
+      return this._hilfe("allgemein", "Wichtig zu wissen", [
+        "Alle 15 Minuten fragt die Integration Portainer nach allen Containern; je Compose-Stack entsteht eine App. Neue Stacks erscheinen von selbst, ⟳ oben prüft sofort.",
+        "Die neueste stabile Version holt sie je App alle 6 Stunden von GitHub – ohne Vorabversionen. Am besten läuft jede App mit fester Versionsnummer im Image (z. B. <code>:3.5.1</code>); bei <code>:latest</code> trägt „Feste Version eintragen“ die laufende Version fest ein.",
+        "Updates startest du <b>nur hier in der Karte</b>. Unter Einstellungen → Updates stehen Release-Notes und „Überspringen“, dazu ein Link hierher.",
+        "Vorher liest die Integration die Release-Notes aller Zwischenversionen auf Anforderungen an Datenbank, Redis &amp; Co.: „muss vorher aktualisiert werden“, „wird mit aktualisiert“, „passt“ oder „bitte prüfen“. Muss eine Datenbank neuer sein, ist das Update gesperrt – die Daten müssten umziehen.",
+        this._config && this._config.anzahl_im_tab === false ? "" : "Gibt es neue Versionen, steht ihre Zahl im Tab-Titel dieses Dashboards – blau, magenta, sobald eine neue Hauptversion dabei ist.",
+      ]);
+    }
+
+    _hilfeUpdate() {
+      return this._hilfe("update", "So funktioniert's", [
+        "Je App ein Bereich – aufgeklappt nur, wenn es eine neuere Version gibt: installierte und neue Version, Release-Notes aller Zwischenversionen, Hinweise wie „Breaking changes“ oder eine neue Hauptversion (muss bestätigt werden), die Prüfung der Begleiter und die Anleitung mit der neuen Image-Zeile.",
+        "Ein Update läuft so: vorab prüfen → neues Image laden (die App läuft noch) → Stack stoppen → Snapshot des Datenordners (wahlweise) → neue Version eintragen und starten → warten, bis alles läuft. Der laufende Schritt blinkt.",
+        "Klappt der Snapshot nicht, hält das Update an und fragt: abbrechen oder ohne Snapshot fortsetzen. Ohne Antwort wird nach 15 Minuten abgebrochen; die App läuft solange mit der alten Version.",
+        "Geht vor dem Start der neuen Version etwas schief, startet die App wieder mit der alten. Danach steht in der Karte der Rückweg (alte Image-Zeile, Name des Snapshots). Es läuft immer nur ein Update gleichzeitig.",
+        "Portainer selbst aktualisiert Portainers offizieller Updater als kurzlebiger Hilfs-Container – auch mit Snapshot und Rückfall auf die alte Version.",
+      ]);
     }
 
     _neueUeberschrift() {
