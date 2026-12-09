@@ -34,7 +34,7 @@
   const EDITOR_TAG = "portainer-updates-karte-editor";
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.9.0";
+  const VERSION = "1.10.0";
   const HERKUNFT = "peBs Portainer-Updates";
   if (customElements.get(TAG)) return;
 
@@ -1675,6 +1675,7 @@
         "Updates startest du <b>nur hier in der Karte</b>. Unter Einstellungen → Updates stehen Release-Notes und „Überspringen“, dazu ein Link hierher.",
         "Vorher liest die Integration die Release-Notes aller Zwischenversionen auf Anforderungen an Datenbank, Redis &amp; Co.: „muss vorher aktualisiert werden“, „wird mit aktualisiert“, „passt“ oder „bitte prüfen“. Muss eine Datenbank neuer sein, ist das Update gesperrt – die Daten müssten umziehen.",
         "<b>Markieren und kopieren:</b> Texte und Zahlen lange antippen (Handy, Tablet) oder mit der Maus ziehen bzw. doppelt klicken – dann wie gewohnt kopieren. Solange etwas markiert ist, aktualisiert sich die Karte nicht, damit die Markierung bleibt; danach holt sie es nach.",
+        "<b>⟳ oben:</b> Drückst du darauf, steht daneben „Prüft …“ und das ⟳ dreht sich, solange Portainer und GitHub abgefragt werden. Danach steht dort kurz „Geprüft“ mit ✓ (grün) – klappt es nicht, „Nicht geprüft“ (rot).",
         "<b>Weitergeben und fragen:</b> Unter „Vor dem Update prüfen“ jeder App stehen <b>Kopieren</b>, <b>Teilen</b>, <b>Als Aufgabe</b> und <b>Claude fragen</b>. Teilen schickt den Text an eine App (in der Android-App von Home Assistant „Teilen mit …“, dort „Nur einmal“ wählen), Als Aufgabe öffnet das Formular von peBs Familienaufgaben vorausgefüllt (Tag #NAS), Claude fragen schickt die Frage samt Text an den peBs Assistenten – die Antwort steht darunter.",
         this._config && this._config.anzahl_im_tab === false ? "" : "Gibt es neue Versionen, steht ihre Zahl im Tab-Titel dieses Dashboards – blau, magenta, sobald eine neue Hauptversion dabei ist.",
       ]);
@@ -1756,7 +1757,7 @@
         badges: [
           {
             type: "button",
-            icon: "mdi:refresh",
+            ...this._pruefAbzeichen(),
             tap_action: { action: "fire-dom-event", portainer_updates_karte: { id: this._id, aktion: "pruefen" } },
           },
         ],
@@ -1768,6 +1769,7 @@
       } else {
         this._kopf.hass = this._hass;
       }
+      this._pruefDrehen();
       this._zusammenfassungSetzen(alle, mitUpdate);
 
       // Bereiche
@@ -2613,8 +2615,7 @@
       if (!d || d.id !== this._id) return; // fremde Ereignisse weiterreichen
       ev.stopPropagation();
       if (d.aktion === "pruefen") {
-        this._melden("Portainer und GitHub werden abgefragt …");
-        this._hass.callService(DIENST[0], DIENST[1], {}).catch((err) => this._melden(`Prüfen fehlgeschlagen: ${err.message || err}`));
+        this._pruefen();
         return;
       }
       if (d.aktion === "umschalten") {
@@ -2623,6 +2624,76 @@
         schreiben(this._schluessel(st), !this._istOffen(st));
         this._aktualisieren();
       }
+    }
+
+    // ⟳ oben (Abzeichen der eingebauten Überschrift) als animierter Knopf: dreht sich, solange Portainer und GitHub
+    // abgefragt werden („Prüft …“), danach kurz „Geprüft“ mit ✓ (grün) bzw. „Nicht geprüft“ (rot)
+    async _pruefen() {
+      if (this._pruef && this._pruef.phase === "laeuft") return;
+      clearTimeout(this._pruefUhr);
+      const lauf = { phase: "laeuft", beginn: Date.now() };
+      this._pruef = lauf;
+      this._melden("Portainer und GitHub werden abgefragt …");
+      this._aktualisieren();
+      let fehler = "";
+      try {
+        await this._hass.callService(DIENST[0], DIENST[1], {});
+      } catch (err) {
+        fehler = String((err && err.message) || err);
+        this._melden(`Prüfen fehlgeschlagen: ${fehler}`);
+      }
+      const rest = 1000 - (Date.now() - lauf.beginn); // mindestens eine Umdrehung
+      if (rest > 0) await new Promise((r) => setTimeout(r, rest));
+      if (this._pruef !== lauf) return;
+      lauf.phase = fehler ? "fehler" : "ok";
+      this._aktualisieren();
+      this._pruefUhr = setTimeout(() => {
+        if (this._pruef !== lauf) return;
+        this._pruef = null;
+        this._aktualisieren();
+      }, fehler ? 6000 : 2200);
+    }
+
+    _pruefAbzeichen() {
+      const p = this._pruef && this._pruef.phase;
+      if (p === "laeuft") return { icon: "mdi:refresh", color: "primary", text: "Prüft …" };
+      if (p === "ok") return { icon: "mdi:check", color: "green", text: "Geprüft" };
+      if (p === "fehler") return { icon: "mdi:alert-circle-outline", color: "red", text: "Nicht geprüft" };
+      return { icon: "mdi:refresh" };
+    }
+
+    // Drehung bzw. Hüpfer am Symbol des Abzeichens – es sitzt in der eingebauten Überschrift und ist erst nach deren
+    // Zeichnen da; die Überschrift behält das Symbol beim Umstellen, die Drehung läuft also ohne Sprung weiter
+    _pruefDrehen(versuch = 0) {
+      const p = this._pruef;
+      const phase = p ? p.phase : "";
+      const karte = this._kopf && this._kopf.querySelector && this._kopf.querySelector("hui-heading-card");
+      let ikon = null;
+      for (const b of karte && karte.shadowRoot ? karte.shadowRoot.querySelectorAll("hui-button-heading-badge") : []) {
+        ikon = (b.shadowRoot && b.shadowRoot.querySelector("ha-icon")) || ikon;
+      }
+      const alt = this._pruefAnim;
+      if (alt && (alt.ikon !== ikon || alt.phase !== phase)) {
+        alt.anim.cancel();
+        this._pruefAnim = null;
+      }
+      if (!phase || this._pruefAnim) return;
+      if (!ikon || typeof ikon.animate !== "function") {
+        if (versuch < 20) setTimeout(() => this._pruefDrehen(versuch + 1), 50);
+        return;
+      }
+      let anim;
+      if (phase === "laeuft") {
+        anim = ikon.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], { duration: 1000, iterations: Infinity });
+        anim.currentTime = (Date.now() - p.beginn) % 1000;
+      } else if (phase === "ok") {
+        anim = ikon.animate([{ transform: "scale(.2) rotate(-120deg)", opacity: 0 }, { transform: "none", opacity: 1 }],
+          { duration: 500, easing: "cubic-bezier(.3, 1.6, .5, 1)" });
+      } else {
+        anim = ikon.animate([{ transform: "none" }, { transform: "translateX(-3px)" }, { transform: "translateX(3px)" },
+          { transform: "translateX(-3px)" }, { transform: "none" }], { duration: 450 });
+      }
+      this._pruefAnim = { ikon, phase, anim };
     }
 
     _dienst(domain, dienst, entity) {
