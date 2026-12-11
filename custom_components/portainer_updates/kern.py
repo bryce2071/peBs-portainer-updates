@@ -85,6 +85,7 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         self._aktiv: Installation | PortainerInstallation | None = None  # für die Antwort auf eine Rückfrage
         self.schlafen = asyncio.sleep  # Pausen zwischen den Prüfungen während eines Updates (in Tests austauschbar)
         self.start_optionen = deepcopy(dict(entry.options))
+        self.zustand: Any = None  # „Läuft alles?“ (zustand.ZustandKern), wird beim Einrichten gesetzt
 
     # ---------- DSM ----------
 
@@ -110,9 +111,11 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         return dict(self.config_entry.options.get(OPT_APPS) or {})
 
     async def async_pruefen(self) -> None:
-        """Sofort bei Portainer und GitHub nachsehen (GitHub auch vor Ablauf des Abstands)."""
+        """Sofort bei Portainer und GitHub nachsehen (GitHub auch vor Ablauf des Abstands) – und ob alles läuft."""
         self._erzwingen = True
         await self.async_refresh()
+        if self.zustand is not None:
+            await self.zustand.async_refresh()
 
     async def _async_update_data(self) -> dict[str, Any]:
         if self._portainer_aktualisiert_sich and self.data is not None:

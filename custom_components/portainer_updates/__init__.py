@@ -11,10 +11,15 @@ Aufbau
   Läuft im Hintergrund; der Fortschritt steht an der Update-Entität und in der Karte.
 - Dienst ``portainer_updates.antworten``: geht der Snapshot nicht, hält das Update an und fragt – ohne Snapshot
   fortsetzen oder abbrechen (ohne Antwort nach 15 Minuten abgebrochen).
+- Läuft alles? (zustand.py): jede Minute prüfen, ob Portainer antwortet und alle Stacks und Container laufen; Knopf
+  „Gestoppte starten“, Dienst ``portainer_updates.starten`` und selbst starten nach der Ausfallzeit (Standard 15
+  Minuten). Gerät „peBs Portainer-Updates“ mit „Portainer erreichbar“, „Nicht gestartet“, „Gestoppte starten“ und
+  „Automatisch starten“.
 """
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 import re
 from typing import Any
@@ -25,17 +30,29 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DIENST_ANTWORTEN, DIENST_INSTALLIEREN, DIENST_PRUEFEN, DOMAIN, KARTE_URL, STATIC_URL
+from .const import (
+    DIENST_ANTWORTEN,
+    DIENST_INSTALLIEREN,
+    DIENST_PRUEFEN,
+    DIENST_STARTEN,
+    DOMAIN,
+    GERAET_ZUSTAND,
+    KARTE_URL,
+    STATIC_URL,
+)
 from .kern import PortainerUpdatesKern
+from .zustand import HAND, ZustandKern
 
-PLATFORMS = [Platform.UPDATE]
+_LOGGER = logging.getLogger(__name__)
+
+PLATFORMS = [Platform.UPDATE, Platform.BINARY_SENSOR, Platform.SENSOR, Platform.BUTTON, Platform.SWITCH]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 type PortainerUpdatesConfigEntry = ConfigEntry[PortainerUpdatesKern]
@@ -89,6 +106,26 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 translation_domain=DOMAIN, translation_key="keine_frage", translation_placeholders={"entity": entity_id}
             ) from err
 
+    async def _starten(call: ServiceCall) -> None:
+        """Gestoppte starten: alles, was nicht läuft – oder nur eine App (über ihre Update-Entität oder App-ID)."""
+        app_id = call.data.get("app_id") or None
+        geladen = [e for e in hass.config_entries.async_entries(DOMAIN) if e.state is ConfigEntryState.LOADED]
+        if call.data.get("entity_id"):
+            eintrag, app_id = _app_finden(hass, call.data["entity_id"])
+            if eintrag is None:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="keine_app",
+                    translation_placeholders={"entity": call.data["entity_id"]},
+                )
+            geladen = [eintrag]
+        if not geladen:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="nicht_eingerichtet")
+        for eintrag in geladen:
+            zustand = getattr(eintrag.runtime_data, "zustand", None)
+            if zustand is not None:
+                await zustand.async_starten(app_id=app_id, ausloeser=HAND, warten=bool(call.data.get("warten")))
+
     # Wo die Karte steht (meldet sie selbst) – für den Link im Update-Dialog von Home Assistant
     ort: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.karte")
     merker = hass.data.setdefault(DOMAIN, {})
@@ -117,6 +154,18 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         DIENST_ANTWORTEN,
         _antworten,
         schema=vol.Schema({vol.Required("entity_id"): cv.entity_id, vol.Optional("fortsetzen", default=False): cv.boolean}),
+    )
+    hass.services.async_register(
+        DOMAIN,
+        DIENST_STARTEN,
+        _starten,
+        schema=vol.Schema(
+            {
+                vol.Optional("entity_id"): cv.entity_id,
+                vol.Optional("app_id"): cv.string,
+                vol.Optional("warten", default=False): cv.boolean,
+            }
+        ),
     )
     return True
 
@@ -181,8 +230,20 @@ def _app_finden(hass: HomeAssistant, entity_id: str) -> tuple[ConfigEntry | None
 
 async def async_setup_entry(hass: HomeAssistant, entry: PortainerUpdatesConfigEntry) -> bool:
     kern = PortainerUpdatesKern(hass, entry)
-    await kern.async_config_entry_first_refresh()
+    try:
+        await kern.async_config_entry_first_refresh()
+    except ConfigEntryNotReady as err:
+        # Portainer antwortet gerade nicht: trotzdem laden – „Läuft alles?“ meldet das (und startet Portainer über die
+        # DSM, falls eingerichtet); die Apps erscheinen, sobald Portainer wieder antwortet
+        _LOGGER.warning("Portainer antwortet beim Start nicht (%s) – die Apps erscheinen, sobald er da ist", err.__cause__)
     entry.runtime_data = kern
+    zustand = ZustandKern(hass, entry, kern, Store(hass, 1, f"{DOMAIN}.zustand"))
+    await zustand.async_laden()
+    await zustand.async_refresh()
+    kern.zustand = zustand
+    # auch ohne Entitäten weiter prüfen (sonst stünde das selbst Starten, wenn alle Entitäten deaktiviert sind)
+    entry.async_on_unload(zustand.async_add_listener(lambda: None))
+    entry.async_on_unload(zustand.async_beenden)
     await _frontend_anmelden(hass)
     entry.async_on_unload(lambda: _frontend_abmelden(hass))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -197,10 +258,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: PortainerUpdatesConfigE
 async def async_remove_config_entry_device(
     hass: HomeAssistant, entry: PortainerUpdatesConfigEntry, geraet: dr.DeviceEntry
 ) -> bool:
-    """Ein Gerät lässt sich von Hand löschen, wenn es die App in Portainer nicht mehr gibt."""
+    """Ein Gerät lässt sich von Hand löschen, wenn es die App in Portainer nicht mehr gibt – das Gerät
+    „peBs Portainer-Updates“ (Läuft alles?) bleibt."""
     kern = getattr(entry, "runtime_data", None)
     apps = ((getattr(kern, "data", None) or {}).get("apps") or {}) if kern else {}
-    return not any(domain == DOMAIN and kennung in apps for domain, kennung in geraet.identifiers)
+    return not any(
+        domain == DOMAIN and (kennung in apps or kennung == GERAET_ZUSTAND) for domain, kennung in geraet.identifiers
+    )
 
 
 async def _optionen_geaendert(hass: HomeAssistant, entry: PortainerUpdatesConfigEntry) -> None:

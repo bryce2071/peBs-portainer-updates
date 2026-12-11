@@ -20,6 +20,10 @@
  * hierher – die Karte meldet dafür einmal je Aufruf, auf welcher Seite sie steht.
  * Anzahl im Tab-Titel: Gibt es neue Versionen, steht ihre Zahl als Farbfläche hinter dem Titel des Tabs, auf dem die
  * Karte liegt (blau, magenta mit neuer Hauptversion) – auch, solange ein anderer Tab offen ist.
+ * Läuft alles? (oben): Antwortet Portainer, laufen alle Stacks und Container? „Alles läuft“ (grün) oder wie viele
+ * nicht gestartet sind (rot, mit Grund, „Starten“ je App und „Alle starten“) – die Zahl steht rot auch im Tab-Titel
+ * („!“, wenn Portainer nicht antwortet). Darüber, ob das letzte Starten geklappt hat (von Hand oder selbst, 24 Stunden,
+ * wegklickbar), und der Schalter „Automatisch starten“. In den App-Bereichen steht der aktuelle Stand samt „Starten“.
  *
  * type: custom:portainer-updates-karte
  * titel: App-Updates            # optional
@@ -27,21 +31,24 @@
  * stil: title                   # optional, title (groß) oder subtitle (klein) für die App-Überschriften
  * sortierung: updates_zuerst    # optional, updates_zuerst oder name
  * nur_updates: false            # optional, true = nur Apps mit neuer Version zeigen
- * anzahl_im_tab: true           # optional, false = keine Zahl im Tab-Titel
+ * anzahl_im_tab: true           # optional, false = keine Zahl der Updates im Tab-Titel
+ * gestoppte_im_tab: true        # optional, false = keine Zahl nicht gestarteter Stacks/Container im Tab-Titel
  */
 (() => {
   const TAG = "portainer-updates-karte";
   const EDITOR_TAG = "portainer-updates-karte-editor";
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.10.0";
+  const VERSION = "1.11.0";
   const HERKUNFT = "peBs Portainer-Updates";
   if (customElements.get(TAG)) return;
 
   const MARKER = "portainer_updates";
+  const ZUSTAND_MARKER = "portainer_updates_zustand"; // am Sensor „Nicht gestartet“ (Läuft alles?)
   const DIENST = ["portainer_updates", "pruefen"];
   const DIENST_INSTALLIEREN = ["portainer_updates", "installieren"];
   const DIENST_ANTWORTEN = ["portainer_updates", "antworten"];
+  const DIENST_STARTEN = ["portainer_updates", "starten"];
   const SCHRITT_ICONS = {
     offen: "mdi:circle-outline",
     laeuft: "mdi:loading",
@@ -67,11 +74,13 @@
     aktuell: "var(--success-color, #4caf50)",
     update: "var(--blue-color, #2196f3)",
     hauptversion: "#c026d3",
+    gestoppt: "var(--error-color, #db4437)", // Läuft alles?: nicht gestartet bzw. Portainer antwortet nicht
   };
   const FLAECHEN = `
     .flaeche.aktuell { background: ${FARBEN.aktuell}; }
     .flaeche.update { background: ${FARBEN.update}; }
     .flaeche.hauptversion { background: ${FARBEN.hauptversion}; }
+    .flaeche.gestoppt { background: ${FARBEN.gestoppt}; }
   `;
 
   // aktuell (grün), update (blau), hauptversion (magenta) – oder "" ohne Fläche (nicht erreichbar, unbekannt)
@@ -99,6 +108,58 @@
     }
     if (register) _idsJeRegister.set(register, ids);
     return ids;
+  }
+
+  // Läuft alles?: Sensor „Nicht gestartet“ (Zahl, Liste und Ergebnis des letzten Starts in den Attributen) – über das
+  // Entitäten-Register, sonst am Kennzeichen-Attribut. Schalter „Automatisch starten“ entsprechend.
+  const _zustandJeRegister = new WeakMap();
+  function zustandIds(hass) {
+    const register = hass.entities;
+    if (register && _zustandJeRegister.has(register)) return _zustandJeRegister.get(register);
+    const suchen = (domain, schluessel) =>
+      register
+        ? Object.keys(register).find(
+            (id) => id.startsWith(`${domain}.`) && register[id].platform === MARKER && register[id].translation_key === schluessel
+          ) || null
+        : null;
+    let sensor = suchen("sensor", "nicht_gestartet");
+    if (!sensor) {
+      sensor =
+        Object.keys(hass.states || {}).find((id) => {
+          const st = hass.states[id];
+          return id.startsWith("sensor.") && st.attributes && st.attributes[ZUSTAND_MARKER] === true;
+        }) || null;
+    }
+    const ids = { sensor, schalter: suchen("switch", "selbst_starten") };
+    if (register) _zustandJeRegister.set(register, ids);
+    return ids;
+  }
+
+  // Für den Tab-Titel: wie viele Apps laufen nicht – „!“, wenn Portainer nicht antwortet
+  function nichtGestartet(hass) {
+    const { sensor } = zustandIds(hass);
+    const st = sensor && hass.states[sensor];
+    if (!st || !st.attributes || st.state === "unavailable") return { anzahl: 0, weg: false };
+    if (st.attributes.portainer_erreichbar === false) return { anzahl: 1, weg: true };
+    const n = Number(st.state);
+    return { anzahl: Number.isFinite(n) && n > 0 ? n : 0, weg: false };
+  }
+
+  // ["A"] → "A", ["A", "B"] → "A und B", ["A", "B", "C"] → "A, B und C"
+  function namenListe(namen) {
+    const liste = (namen || []).filter(Boolean).map(String);
+    if (liste.length <= 1) return liste[0] || "";
+    return `${liste.slice(0, -1).join(", ")} und ${liste[liste.length - 1]}`;
+  }
+
+  // „00:41 Uhr“ (heute) bzw. „11.12. 23:10 Uhr“
+  function wann(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d)) return "";
+    const uhr = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    if (d.toDateString() === new Date().toDateString()) return `${uhr} Uhr`;
+    return `${d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })} ${uhr} Uhr`;
   }
 
   const STYLE = `
@@ -173,6 +234,51 @@
     .fehlertext { color: var(--error-color, #db4437); }
     .gut { color: var(--success-color, #4caf50); }
     .warnung { color: var(--warning-color, #ff9800); }
+
+    /* Läuft alles? */
+    .laeuft-block { display: flex; flex-direction: column; gap: 8px; padding: 0 4px; margin-bottom: 6px; }
+    .laeuft-zeile { color: var(--secondary-text-color); line-height: 26px; }
+    .laeuft-zeile .knopf.mini { vertical-align: middle; line-height: 20px; }
+    .laeuft-zeile .flaeche { display: inline-block; white-space: nowrap; line-height: 20px; padding: 1px 8px;
+      border-radius: 9999px; color: #fff; font-weight: 500; }
+    .start-ergebnis { display: flex; gap: 8px; align-items: flex-start; border: 1px solid var(--divider-color);
+      border-radius: 10px; padding: 8px 10px; }
+    .start-ergebnis > ha-icon { --mdc-icon-size: 20px; flex: none; margin-top: 1px; }
+    .start-ergebnis.gut { border-color: var(--success-color, #4caf50); }
+    .start-ergebnis.gut > ha-icon { color: var(--success-color, #4caf50); }
+    .start-ergebnis.teil { border-color: var(--warning-color, #ff9800); }
+    .start-ergebnis.teil > ha-icon { color: var(--warning-color, #ff9800); }
+    .start-ergebnis.schlecht { border-color: var(--error-color, #db4437); }
+    .start-ergebnis.schlecht > ha-icon { color: var(--error-color, #db4437); }
+    .start-ergebnis.laeuft { border-color: var(--primary-color); }
+    .start-ergebnis.laeuft > ha-icon { color: var(--primary-color); animation: drehen 1s linear infinite; }
+    .start-ergebnis .text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .start-ergebnis .apps { margin: 4px 0 0; padding-left: 18px; color: var(--secondary-text-color); }
+    .start-ergebnis .weg { background: none; border: none; padding: 2px; cursor: pointer; flex: none;
+      color: var(--secondary-text-color); display: inline-flex; border-radius: 50%; }
+    .start-ergebnis .weg:hover { background: var(--secondary-background-color); }
+    .start-ergebnis .weg ha-icon { --mdc-icon-size: 18px; }
+    .nicht-laufend { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+    .nicht-laufend > li { margin: 0; border: 1px solid var(--divider-color); border-left: 4px solid ${FARBEN.gestoppt};
+      border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .nicht-laufend .app-kopf { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
+    .nicht-laufend .app-name { font-weight: 600; }
+    .nicht-laufend .app-grund { color: ${FARBEN.gestoppt}; overflow-wrap: anywhere; }
+    .nicht-laufend .neben { font-size: 0.9em; }
+    .ausgenommen { color: var(--secondary-text-color); font-size: 0.9em; }
+    .knopf.klein { padding: 4px 11px; font-size: 0.9em; }
+    .knopf.mini { padding: 1px 9px; font-size: 0.85em; gap: 4px; }
+    .knopf.mini ha-icon { --mdc-icon-size: 16px; }
+    .knopf.dreht ha-icon { animation: drehen 1s linear infinite; }
+    .knopf.schalter.an ha-icon { color: var(--success-color, #4caf50); }
+    .knopf.schalter.aus { color: var(--secondary-text-color); }
+    .speichert { color: var(--primary-color); animation: blinken 1.2s ease-in-out infinite; }
+    .hinweis.aus ha-icon { color: ${FARBEN.gestoppt}; }
+    .aus-block { display: flex; flex-direction: column; gap: 6px; }
+    @media (prefers-reduced-motion: reduce) {
+      .start-ergebnis.laeuft > ha-icon, .knopf.dreht ha-icon { animation: none; }
+      .speichert { animation-duration: 2s; }
+    }
 
     /* Rückfrage vor dem Update */
     .bestaetigen { border: 1px solid var(--primary-color); border-radius: 12px; padding: 12px 14px; display: flex;
@@ -1639,11 +1745,12 @@
       root.innerHTML = "";
       root.append(el("style", { text: STYLE }));
       this._kopf = this._neueUeberschrift();
+      this._laeuftBlock = el("div", { class: "laeuft-block", hidden: true });
       this._zusammenfassung = el("div", { class: "zusammenfassung" });
       this._hilfen = el("div", { class: "hilfen" });
-      this._hilfen.innerHTML = this._hilfeAllgemein() + this._hilfeUpdate();
+      this._hilfen.innerHTML = this._hilfeAllgemein() + this._hilfeLaeuft() + this._hilfeUpdate();
       this._liste = el("div", { class: "liste" });
-      root.append(this._kopf, this._zusammenfassung, this._hilfen, this._liste);
+      root.append(this._kopf, this._laeuftBlock, this._zusammenfassung, this._hilfen, this._liste);
       this._bereiche.clear();
       this._kopfSig = null;
     }
@@ -1670,7 +1777,7 @@
 
     _hilfeAllgemein() {
       return this._hilfe("allgemein", "Wichtig zu wissen", [
-        "Alle 15 Minuten fragt die Integration Portainer nach allen Containern; je Compose-Stack entsteht eine App. Neue Stacks erscheinen von selbst, ⟳ oben prüft sofort.",
+        "Regelmäßig (Optionen der Integration, Standard alle 15 Minuten) fragt die Integration Portainer nach allen Containern; je Compose-Stack entsteht eine App. Neue Stacks erscheinen von selbst, ⟳ oben prüft sofort – auch, ob alles läuft.",
         "Die neueste stabile Version holt sie je App alle 6 Stunden von GitHub – ohne Vorabversionen. Am besten läuft jede App mit fester Versionsnummer im Image (z. B. <code>:3.5.1</code>); bei <code>:latest</code> trägt „Feste Version eintragen“ die laufende Version fest ein.",
         "Updates startest du <b>nur hier in der Karte</b>. Unter Einstellungen → Updates stehen Release-Notes und „Überspringen“, dazu ein Link hierher.",
         "Vorher liest die Integration die Release-Notes aller Zwischenversionen auf Anforderungen an Datenbank, Redis &amp; Co.: „muss vorher aktualisiert werden“, „wird mit aktualisiert“, „passt“ oder „bitte prüfen“. Muss eine Datenbank neuer sein, ist das Update gesperrt – die Daten müssten umziehen.",
@@ -1678,6 +1785,19 @@
         "<b>⟳ oben:</b> Drückst du darauf, steht daneben „Prüft …“ und das ⟳ dreht sich, solange Portainer und GitHub abgefragt werden. Danach steht dort kurz „Geprüft“ mit ✓ (grün) – klappt es nicht, „Nicht geprüft“ (rot).",
         "<b>Weitergeben und fragen:</b> Unter „Vor dem Update prüfen“ jeder App stehen <b>Kopieren</b>, <b>Teilen</b>, <b>Als Aufgabe</b> und <b>Claude fragen</b>. Teilen schickt den Text an eine App (in der Android-App von Home Assistant „Teilen mit …“, dort „Nur einmal“ wählen), Als Aufgabe öffnet das Formular von peBs Familienaufgaben vorausgefüllt (Tag #NAS), Claude fragen schickt die Frage samt Text an den peBs Assistenten – die Antwort steht darunter.",
         this._config && this._config.anzahl_im_tab === false ? "" : "Gibt es neue Versionen, steht ihre Zahl im Tab-Titel dieses Dashboards – blau, magenta, sobald eine neue Hauptversion dabei ist.",
+      ]);
+    }
+
+    _hilfeLaeuft() {
+      return this._hilfe("laeuft", "Läuft alles? – prüfen und starten", [
+        "Jede Minute fragt die Integration Portainer, ob er antwortet und ob alle Stacks und Container laufen. Ganz oben steht dann <b>„Alles läuft“</b> (grün) oder wie viele Apps <b>nicht gestartet</b> sind (rot) – mit Grund, z. B. „Mealie und Mealie-DB beendet“, und seit wann.",
+        this._config && this._config.gestoppte_im_tab === false ? "" : "Die Zahl der nicht gestarteten Apps steht rot auch im <b>Tab-Titel</b> dieses Dashboards, „!“ heißt: Portainer selbst antwortet nicht.",
+        "<b>Starten</b> (je App) bzw. <b>Alle starten</b>: startet beendete Container – Datenbank, Redis &amp; Co. zuerst, die App zuletzt – und in Portainer gestoppte Stacks. Während des Startens dreht sich das Symbol; danach prüft die Integration bis zu 90 Sekunden, ob alles läuft.",
+        "<b>Selbst starten:</b> Läuft eine App eine Weile nicht (Standard 15 Minuten, einstellbar: Optionen der Integration → „Wie oft nachsehen und selbst starten“, 0 = nie), startet die Integration sie selbst – höchstens 3-mal je Ausfall, danach wartet sie auf dich. Nicht während eines Updates und nicht bei Stacks, die in Portainer gestoppt wurden – die hat jemand bewusst angehalten.",
+        "<b>Ergebnis:</b> Über allem steht, ob das letzte Starten geklappt hat – grün mit ✓ oder rot mit dem Grund, dazu ob es von Hand oder selbst war. Der Hinweis bleibt 24 Stunden oder bis du ihn mit ✕ wegklickst.",
+        "<b>Portainer antwortet nicht:</b> Mit dem Zugang zur DSM (Optionen → „Snapshot vor Updates“) startet die Integration den Portainer-Container über den Container Manager – selbst nach der Ausfallzeit oder mit dem Knopf. Lehnt die DSM die Anmeldung ab, versucht sie es nicht selbst wieder (sonst sperrt die DSM Home Assistant aus).",
+        "<b>Bewusst gestoppt lassen:</b> Optionen der Integration → „App anpassen“ → „Darf gestoppt sein“ – die App zählt dann nicht mit und wird nicht gestartet. Ganz abschalten lässt sich das selbst Starten mit <b>Automatisch starten</b> hier oben.",
+        "Für eigene Automationen: am Gerät „peBs Portainer-Updates“ gibt es <b>Portainer erreichbar</b>, <b>Nicht gestartet</b> (Zahl), den Knopf <b>Gestoppte starten</b> und den Schalter <b>Automatisch starten</b>; nach jedem Start kommt das Ereignis <code>portainer_updates_gestartet</code>.",
       ]);
     }
 
@@ -1770,6 +1890,7 @@
         this._kopf.hass = this._hass;
       }
       this._pruefDrehen();
+      this._laeuftSetzen();
       this._zusammenfassungSetzen(alle, mitUpdate);
 
       // Bereiche
@@ -1832,6 +1953,303 @@
       z.hidden = !(teil || rest);
     }
 
+    // ---------- Läuft alles? ----------
+
+    // Sensor „Nicht gestartet“ samt Attributen – null, wenn es ihn nicht gibt (z. B. deaktiviert)
+    _zustand() {
+      if (!this._hass) return null;
+      const { sensor, schalter } = zustandIds(this._hass);
+      const st = sensor ? this._hass.states[sensor] : null;
+      if (!st || !st.attributes || st.state === "unavailable") return null;
+      return { st, a: st.attributes, schalter: st.attributes.schalter || schalter };
+    }
+
+    // Aktueller Stand einer App, die nicht läuft (null = läuft oder unbekannt, weil Portainer nicht antwortet)
+    _einheit(appId) {
+      const z = this._zustand();
+      if (!z || !appId || z.a.portainer_erreichbar === false) return null;
+      return (z.a.nicht_laufend || []).find((e) => e.id === appId) || null;
+    }
+
+    // Weiß „Läuft alles?“ gerade Bescheid? Dann ersetzt es den Hinweis „läuft gerade nicht“ aus dem letzten Abgleich.
+    _zustandAktuell() {
+      const z = this._zustand();
+      return !!(z && z.a.portainer_erreichbar !== false && z.a.portainer_status === "ok");
+    }
+
+    _wegSchluessel(lauf) {
+      return `${TAG}:start:${lauf.start}`;
+    }
+
+    _weggeklickt(lauf) {
+      return !!(lauf && lesen(this._wegSchluessel(lauf)) === true);
+    }
+
+    // „um 00:41 Uhr“ – oder „gleich“, wenn der Zeitpunkt schon da ist (z. B. weil gerade ein Update läuft)
+    _um(iso) {
+      const d = new Date(iso);
+      return isNaN(d) || d.getTime() <= Date.now() ? "gleich" : `um ${wann(iso)}`;
+    }
+
+    _laeuftSetzen() {
+      const b = this._laeuftBlock;
+      const z = this._zustand();
+      if (!z) {
+        b.hidden = true;
+        if (b._sig !== null) b.replaceChildren();
+        b._sig = null;
+        return;
+      }
+      const a = z.a;
+      const schalterSt = z.schalter ? this._hass.states[z.schalter] : null;
+      const automatik = schalterSt ? schalterSt.state === "on" : !!a.selbst_starten;
+      // „wird gespeichert …“ endet, sobald der Schalter umgesprungen ist (oder nach 8 Sekunden mit Fehler)
+      if (this._speichert && (automatik === this._speichert.ziel || Date.now() - this._speichert.beginn > 8000)) {
+        if (automatik !== this._speichert.ziel) this._melden("Automatisch starten: Speichern hat nicht geklappt.");
+        this._speichert = null;
+      }
+      // Klick auf „Starten“: dreht, bis der Start in Home Assistant läuft – und solange er läuft
+      if (this._startKlick) {
+        if (a.start_laeuft) this._startKlick.gesehen = true;
+        else if (this._startKlick.gesehen || Date.now() - this._startKlick.beginn > 15000) this._startKlick = null;
+      }
+      const sig = JSON.stringify([
+        a.portainer_erreichbar,
+        a.portainer_status,
+        a.portainer,
+        a.nicht_laufend,
+        a.ausgenommen,
+        a.anzahl_apps,
+        a.start_laeuft,
+        a.letzter_start,
+        this._weggeklickt(a.letzter_start),
+        automatik,
+        !!z.schalter,
+        a.selbst_starten_minuten,
+        this._startKlick && this._startKlick.ziel,
+        this._startFehler || "",
+        !!this._speichert,
+      ]);
+      b.hidden = false;
+      if (b._sig === sig) return;
+      b._sig = sig;
+
+      const teile = [];
+      if (a.start_laeuft) teile.push(this._startBanner(a.start_laeuft, true));
+      else if (a.letzter_start && !this._weggeklickt(a.letzter_start)) teile.push(this._startBanner(a.letzter_start, false));
+      teile.push(this._laeuftZeile(a, automatik, z.schalter));
+      const weg = a.portainer_erreichbar === false;
+      const nicht = weg ? [] : a.nicht_laufend || [];
+      if (nicht.length) {
+        const liste = el("ul", { class: "nicht-laufend" });
+        for (const e of nicht) liste.append(this._nichtLaufendEintrag(e, a, automatik));
+        teile.push(liste);
+      }
+      const knoepfe = el("div", { class: "knoepfe" });
+      if (weg && (a.portainer || {}).dsm_bereit) knoepfe.append(this._startKnopf("portainer", "Portainer starten"));
+      if (nicht.filter((e) => e.startbar).length > 1) knoepfe.append(this._startKnopf("alle", "Alle starten"));
+      if (knoepfe.children.length) teile.push(knoepfe);
+      if (this._startFehler) teile.push(el("div", { class: "fehlertext", text: this._startFehler }));
+      if (!weg && (a.ausgenommen || []).length) {
+        const namen = a.ausgenommen.map((e) => `${e.name} (${e.grund || "läuft nicht"})`).join(", ");
+        teile.push(el("div", { class: "ausgenommen", text: `Darf gestoppt sein, zählt nicht mit: ${namen}` }));
+      }
+      b.replaceChildren(...teile);
+    }
+
+    // Laufender Start (dreht) bzw. Ergebnis des letzten: grün ✓, orange teilweise, rot mit Grund – wegklickbar
+    _startBanner(lauf, laeuft) {
+      const art = laeuft
+        ? "laeuft"
+        : lauf.status === "erfolgreich"
+          ? "gut"
+          : lauf.status === "teilweise"
+            ? "teil"
+            : "schlecht";
+      const icon = { laeuft: "mdi:loading", gut: "mdi:check-circle", teil: "mdi:alert-circle", schlecht: "mdi:close-circle" }[art];
+      const apps = lauf.apps || [];
+      const kopf = laeuft
+        ? `Starte ${namenListe(apps.map((x) => x.name))} …`
+        : { gut: "Gestartet", teil: "Teilweise gestartet", schlecht: "Starten hat nicht geklappt" }[art];
+      const wer = lauf.ausloeser === "selbst" ? "selbst" : "von Hand";
+      const wie = laeuft ? `${wer}, seit ${wann(lauf.start)}` : `${wer} um ${wann(lauf.ende || lauf.start)}`;
+      const text = el("div", { class: "text" }, el("b", { text: kopf }), laeuft ? "" : ` – ${lauf.meldung || ""}`, el("span", { class: "neben", text: ` · ${wie}` }));
+      if (laeuft && apps.length) {
+        const liste = el("ul", { class: "apps" });
+        for (const x of apps) liste.append(el("li", { text: `${x.name}: ${x.text || "…"}` }));
+        text.append(liste);
+      }
+      const box = el("div", { class: `start-ergebnis ${art}` }, el("ha-icon", { icon }), text);
+      if (!laeuft) {
+        box.append(
+          el(
+            "button",
+            {
+              class: "weg",
+              title: "Ausblenden",
+              onclick: () => {
+                schreiben(this._wegSchluessel(lauf), true);
+                this._aktualisieren();
+              },
+            },
+            el("ha-icon", { icon: "mdi:close" })
+          )
+        );
+      }
+      return box;
+    }
+
+    _laeuftZeile(a, automatik, schalterId) {
+      const zeile = el("div", { class: "laeuft-zeile" });
+      const p = a.portainer || {};
+      const max = a.versuche_hoechstens || 3;
+      if (a.portainer_erreichbar === false) {
+        const rest = [];
+        if (p.seit) rest.push(`seit ${wann(p.seit)}`);
+        if (p.dsm_gesperrt) rest.push(`die DSM lehnt die Anmeldung ab (${p.dsm_gesperrt}) – bitte in den Optionen der Integration neu anmelden`);
+        else if (!p.dsm_bereit) rest.push("starten lässt er sich von hier nur mit dem Zugang zur DSM (Optionen → Snapshot vor Updates)");
+        else if (p.naechster_versuch) rest.push(`startet selbst über die DSM ${this._um(p.naechster_versuch)}`);
+        else if (p.aufgegeben) rest.push(`${max}-mal selbst versucht – bitte in der DSM im Container Manager nachsehen`);
+        zeile.append(el("span", { class: "flaeche gestoppt", text: "Portainer antwortet nicht" }), rest.length ? ` · ${rest.join(" · ")}` : "");
+        return zeile;
+      }
+      if (a.portainer_status === "anmeldung") {
+        zeile.append(el("span", { class: "flaeche gestoppt", text: "Zugriffsschlüssel abgelehnt" }), " · Portainer antwortet, verrät aber nichts – bitte die Integration neu anmelden");
+        return zeile;
+      }
+      const nicht = (a.nicht_laufend || []).length;
+      const alle = a.anzahl_apps || 0;
+      zeile.append(
+        el("span", { class: `flaeche ${nicht ? "gestoppt" : "aktuell"}`, text: nicht ? `${nicht} nicht gestartet` : "Alles läuft" }),
+        nicht ? ` · ${alle - nicht} von ${alle} ${alle === 1 ? "App läuft" : "Apps laufen"} · ` : ` · ${alle} ${alle === 1 ? "App" : "Apps"} · `,
+        this._schalterKnopf(automatik, a.selbst_starten_minuten, schalterId)
+      );
+      return zeile;
+    }
+
+    _nichtLaufendEintrag(e, a, automatik) {
+      const max = a.versuche_hoechstens || 3;
+      const li = el(
+        "li",
+        {},
+        el(
+          "div",
+          { class: "app-kopf" },
+          el("span", { class: "app-name", text: e.name }),
+          el("span", { class: "app-grund", text: e.grund || "läuft nicht" })
+        )
+      );
+      const neben = [];
+      if (e.seit) neben.push(`seit ${wann(e.seit)}`);
+      if (e.zustand === "gestoppt") neben.push("startet nicht von selbst (bewusst angehalten?)");
+      else if (e.zustand === "startet_neu") neben.push("Docker startet ihn ständig neu – Starten hilft da nicht, bitte das Protokoll in Portainer ansehen");
+      else if (e.aufgegeben) neben.push(`${max}-mal selbst versucht – jetzt bist du dran`);
+      else if (e.naechster_versuch) neben.push(`startet selbst ${this._um(e.naechster_versuch)}${e.versuche ? ` (Versuch ${e.versuche + 1} von ${max})` : ""}`);
+      else if (e.selbst && !automatik) neben.push("Automatisch starten ist aus");
+      if (neben.length) li.append(el("div", { class: "neben", text: neben.join(" · ") }));
+      const knoepfe = el("div", { class: "knoepfe" });
+      if (e.startbar) knoepfe.append(this._startKnopf(e.id, "Starten", "klein"));
+      if (e.portainer_url) {
+        knoepfe.append(
+          el("a", { class: "knopf klein", href: e.portainer_url, target: "_blank", rel: "noreferrer" }, el("ha-icon", { icon: "mdi:docker" }), "In Portainer")
+        );
+      }
+      if (knoepfe.children.length) li.append(knoepfe);
+      return li;
+    }
+
+    // Starten-Knopf: dreht, solange gestartet wird (dann sind alle Starten-Knöpfe gesperrt)
+    _startKnopf(ziel, text, groesse = "") {
+      const z = this._zustand();
+      const lauf = z && z.a.start_laeuft;
+      const klick = this._startKlick;
+      const alles = ziel === "alle" || ziel === "portainer";
+      const dreht = lauf ? alles || (lauf.apps || []).some((x) => x.id === ziel) : !!(klick && klick.ziel === ziel);
+      const klasse = ["knopf", groesse, alles ? "haupt" : "", dreht ? "dreht" : ""].filter(Boolean).join(" ");
+      return el(
+        "button",
+        { class: klasse, disabled: !!(lauf || klick), onclick: () => this._starten(ziel) },
+        el("ha-icon", { icon: dreht ? "mdi:loading" : "mdi:play" }),
+        dreht ? "Startet …" : text
+      );
+    }
+
+    async _starten(ziel) {
+      if (this._startKlick || !this._hass) return;
+      this._startKlick = { ziel, beginn: Date.now(), gesehen: false };
+      this._startFehler = "";
+      this._aktualisieren();
+      const daten = ziel === "alle" || ziel === "portainer" ? {} : { app_id: ziel };
+      try {
+        await this._hass.callService(DIENST_STARTEN[0], DIENST_STARTEN[1], daten);
+      } catch (err) {
+        this._startKlick = null;
+        this._startFehler = String((err && err.message) || err);
+        this._melden(`Starten: ${this._startFehler}`);
+      }
+      // Kam kein Start zustande (es lief schon alles), dreht der Knopf nicht weiter
+      setTimeout(() => {
+        if (this._startKlick && !this._startKlick.gesehen) this._startKlick = null;
+        this._aktualisieren();
+      }, 2500);
+      this._aktualisieren();
+    }
+
+    // Schalter „Automatisch starten“ in der Zeile oben – mit blinkendem „wird gespeichert …“
+    _schalterKnopf(an, minuten, schalterId) {
+      const speichert = !!this._speichert;
+      const text = speichert
+        ? "wird gespeichert …"
+        : !an
+          ? "Automatisch starten: aus"
+          : minuten > 0
+            ? `Automatisch starten nach ${minuten} Min.`
+            : "Automatisch starten: nie (0 Min. in den Optionen)";
+      return el(
+        "button",
+        {
+          class: `knopf mini schalter ${an ? "an" : "aus"}`,
+          disabled: !schalterId || speichert,
+          title: schalterId ? (an ? "Ausschalten: dann startet die Integration nichts mehr von selbst" : "Einschalten") : "Schalter nicht gefunden",
+          onclick: () => this._selbstUmschalten(schalterId, !an),
+        },
+        el("ha-icon", { icon: an ? "mdi:restart" : "mdi:restart-off" }),
+        el("span", { class: speichert ? "speichert" : null, text })
+      );
+    }
+
+    async _selbstUmschalten(id, ziel) {
+      if (!id || this._speichert || !this._hass) return;
+      this._speichert = { ziel, beginn: Date.now() };
+      this._aktualisieren();
+      try {
+        await this._hass.callService("switch", ziel ? "turn_on" : "turn_off", { entity_id: id });
+      } catch (err) {
+        this._speichert = null;
+        this._melden(`Automatisch starten: ${(err && err.message) || err}`);
+      }
+      setTimeout(() => this._aktualisieren(), 8500);
+      this._aktualisieren();
+    }
+
+    // Im App-Bereich: aktueller Stand aus „Läuft alles?“ samt „Starten“
+    _ausBlock(e) {
+      const z = this._zustand();
+      const max = (z && z.a.versuche_hoechstens) || 3;
+      const teile = [`Läuft nicht: ${e.grund || "–"}`];
+      if (e.seit) teile.push(`seit ${wann(e.seit)}`);
+      if (e.zustand === "gestoppt") teile.push("startet nicht von selbst");
+      else if (e.aufgegeben) teile.push(`${max}-mal selbst versucht`);
+      else if (e.naechster_versuch) teile.push(`startet selbst ${this._um(e.naechster_versuch)}`);
+      const block = el(
+        "div",
+        { class: "aus-block" },
+        el("div", { class: "hinweis aus" }, el("ha-icon", { icon: "mdi:stop-circle-outline" }), el("span", { text: teile.join(" · ") }))
+      );
+      if (e.startbar) block.append(el("div", { class: "knoepfe" }, this._startKnopf(e.id, "Starten")));
+      return block;
+    }
+
     // ---------- ein Bereich je App ----------
 
     _schluessel(st) {
@@ -1871,9 +2289,10 @@
       const neu = a.latest_version;
       if (this._wartet(st)) return `${name} · Update wartet auf dich`;
       if (this._laeuft(st)) return `${name} · wird aktualisiert (${a.lauf.prozent} %)`;
-      if (st.state === "on") return `${name} · ${inst} → ${neu}`;
-      if (inst) return `${name} · ${inst}`;
-      return `${name} · Version unbekannt`;
+      const aus = this._einheit(a.app_id) ? " · läuft nicht" : "";
+      if (st.state === "on") return `${name} · ${inst} → ${neu}${aus}`;
+      if (inst) return `${name} · ${inst}${aus}`;
+      return `${name} · Version unbekannt${aus}`;
     }
 
     _icon(st) {
@@ -1915,7 +2334,15 @@
       const { lauf, in_progress, update_percentage, geprueft, ...rest } = st.attributes;
       const laufZeigen = this._laufSichtbar(st);
       const rueckfrage = this._bestaetigen.get(st.entity_id);
-      const inhaltSig = JSON.stringify([st.state, rest, laufZeigen && lauf.status, rueckfrage ? rueckfrage.stand : 0]);
+      // dazu der aktuelle Stand aus „Läuft alles?“ (läuft nicht, Starten-Knopf)
+      const z = this._zustand();
+      const zustandSig = [
+        this._zustandAktuell(),
+        this._einheit(rest.app_id),
+        z && z.a.start_laeuft ? (z.a.start_laeuft.apps || []).map((x) => x.id) : null,
+        this._startKlick ? this._startKlick.ziel : null,
+      ];
+      const inhaltSig = JSON.stringify([st.state, rest, laufZeigen && lauf.status, rueckfrage ? rueckfrage.stand : 0, zustandSig]);
       if (!b.inhalt || inhaltSig !== b.inhaltSig) {
         const neu = this._inhalt(st);
         if (b.inhalt) b.inhalt.replaceWith(neu);
@@ -2117,10 +2544,14 @@
       );
       karte.append(versionen);
 
-      // Hinweise
+      // Hinweise – „läuft gerade nicht“ aus dem letzten Abgleich nur, solange „Läuft alles?“ nichts Neueres weiß
+      const aktuell = this._zustandAktuell();
       for (const h of a.hinweise || []) {
+        if (aktuell && a.zustand_hinweis && h === a.zustand_hinweis) continue;
         karte.append(el("div", { class: "hinweis" }, el("ha-icon", { icon: "mdi:alert-outline" }), el("span", { text: h })));
       }
+      const einheit = this._einheit(a.app_id);
+      if (einheit) karte.append(this._ausBlock(einheit));
       if (uebersprungen) {
         karte.append(
           el(
@@ -2736,6 +3167,7 @@
     },
     { name: "nur_updates", selector: { boolean: {} } },
     { name: "anzahl_im_tab", selector: { boolean: {} } },
+    { name: "gestoppte_im_tab", selector: { boolean: {} } },
   ];
   const BESCHRIFTUNG = {
     titel: "Überschrift",
@@ -2744,6 +3176,7 @@
     sortierung: "Reihenfolge",
     nur_updates: "Nur Apps mit neuer Version zeigen",
     anzahl_im_tab: "Anzahl der Updates im Tab-Titel zeigen",
+    gestoppte_im_tab: "Anzahl nicht gestarteter Stacks/Container im Tab-Titel zeigen (rot)",
   };
 
   class PortainerUpdatesKarteEditor extends HTMLElement {
@@ -2772,7 +3205,7 @@
       }
       this._form.hass = this._hass;
       this._form.schema = SCHEMA;
-      this._form.data = { sortierung: "updates_zuerst", stil: "title", anzahl_im_tab: true, ...this._config };
+      this._form.data = { sortierung: "updates_zuerst", stil: "title", anzahl_im_tab: true, gestoppte_im_tab: true, ...this._config };
     }
   }
 
@@ -2780,17 +3213,20 @@
   //
   // Gibt es neue Versionen, steht ihre Zahl als kleine Farbfläche hinter dem Titel des Tabs, auf dem die Karte liegt:
   // blau, magenta, sobald eine neue Hauptversion dabei ist – wie in der Karte. Ohne Updates ist sie weg.
+  // Davor rot die Zahl der Apps, die nicht laufen (Läuft alles?) – „!“, wenn Portainer selbst nicht antwortet.
   // Die Karte selbst entsteht erst, wenn ihr Tab offen ist. Deshalb hängt sich das Skript (es wird auf allen Seiten
   // geladen) an die Kopfzeile der Dashboards (hui-root): Nach jeder Aktualisierung dort – also auch bei jeder neuen
   // oder installierten Version – sucht es die Tabs, auf denen die Karte liegt, und setzt die Zahl. Im
-  // Bearbeiten-Modus bleibt die Kopfzeile, wie sie ist. Abschalten an der Karte: anzahl_im_tab: false.
+  // Bearbeiten-Modus bleibt die Kopfzeile, wie sie ist. Abschalten an der Karte: anzahl_im_tab: false bzw.
+  // gestoppte_im_tab: false.
 
   const DASHBOARD_TAG = "hui-root";
   const TAB_ELEMENT = "ha-tab-group-tab";
   const ZAHL_KLASSE = "portainer-updates-anzahl";
+  const ZAHL_AUS_KLASSE = "portainer-updates-gestoppt";
   const EINGEHAENGT = Symbol.for("portainer_updates.anzahl_im_tab"); // an der Klasse: schon eingehängt
   const ZAHL_GESETZT = Symbol("zahl_gesetzt"); // an einer Kopfzeile: steht irgendwo eine Zahl?
-  const _tabsJeKonfig = new WeakMap(); // Dashboard-Konfiguration → Nummern der Tabs mit Zahl
+  const _tabsJeKonfig = new WeakMap(); // Dashboard-Konfiguration → je Schalter die Nummern der Tabs mit Zahl
   let _fehlerGemeldet = false;
 
   // Alle Karten dieser Art in einem Teil der Dashboard-Konfiguration – auch in Stapeln, Aufklapp-Bereichen & Co.
@@ -2806,17 +3242,22 @@
     return gefunden;
   }
 
-  // Nummern der Tabs mit der Karte – außer, sie ist dort abgeschaltet. Neu gesucht nur bei neuer Konfiguration.
-  function tabsMitZahl(konfig) {
-    let tabs = _tabsJeKonfig.get(konfig);
-    if (!tabs) {
-      tabs = [];
-      (konfig.views || []).forEach((view, i) => {
-        if (kartenIn(view).some((k) => k.anzahl_im_tab !== false)) tabs.push(i);
-      });
-      _tabsJeKonfig.set(konfig, tabs);
+  // Nummern der Tabs mit der Karte – außer, die Zahl ist dort abgeschaltet (schluessel: anzahl_im_tab bzw.
+  // gestoppte_im_tab). Neu gesucht nur bei neuer Konfiguration.
+  function tabsMitZahl(konfig, schluessel = "anzahl_im_tab") {
+    let je = _tabsJeKonfig.get(konfig);
+    if (!je) {
+      je = {};
+      _tabsJeKonfig.set(konfig, je);
     }
-    return tabs;
+    if (!je[schluessel]) {
+      const tabs = [];
+      (konfig.views || []).forEach((view, i) => {
+        if (kartenIn(view).some((k) => k[schluessel] !== false)) tabs.push(i);
+      });
+      je[schluessel] = tabs;
+    }
+    return je[schluessel];
   }
 
   // Apps mit neuer Version und die Farbe dafür – magenta, sobald eine neue Hauptversion dabei ist
@@ -2840,9 +3281,9 @@
     return pfad === null ? -1 : views.findIndex((v, i) => String(v.path || i) === pfad);
   }
 
-  function neueZahl() {
+  function neueZahl(klasse = ZAHL_KLASSE) {
     const zahl = document.createElement("span");
-    zahl.className = ZAHL_KLASSE;
+    zahl.className = klasse;
     Object.assign(zahl.style, {
       display: "inline-flex",
       alignItems: "center",
@@ -2876,21 +3317,49 @@
     }
   }
 
+  // Rot: Zahl der Apps, die nicht laufen – „!“, wenn Portainer nicht antwortet
+  function rotFuellen(zahl, aus) {
+    const text = aus.weg ? "!" : String(aus.anzahl);
+    if (zahl.textContent !== text) {
+      zahl.textContent = text;
+      zahl.title = aus.weg ? "Portainer antwortet nicht" : aus.anzahl === 1 ? "1 App läuft nicht" : `${aus.anzahl} Apps laufen nicht`;
+    }
+    if (zahl.dataset.art !== "gestoppt") {
+      zahl.dataset.art = "gestoppt";
+      zahl.style.background = FARBEN.gestoppt;
+    }
+  }
+
   function anzahlImTabSetzen(kopfzeile) {
     const lovelace = kopfzeile.lovelace;
     const hass = kopfzeile.hass;
     const schatten = kopfzeile.shadowRoot;
     if (!lovelace || !lovelace.config || !hass || !schatten) return;
-    const tabs = tabsMitZahl(lovelace.config);
-    if (!tabs.length && !kopfzeile[ZAHL_GESETZT]) return; // kein Tab mit der Karte, keine Zahl von vorher
-    const { anzahl, art } = lovelace.editMode ? { anzahl: 0, art: "update" } : neueVersionen(hass);
+    const tabs = tabsMitZahl(lovelace.config, "anzahl_im_tab");
+    const tabsAus = tabsMitZahl(lovelace.config, "gestoppte_im_tab");
+    if (!tabs.length && !tabsAus.length && !kopfzeile[ZAHL_GESETZT]) return; // keine Karte, keine Zahl von vorher
+    const bearbeiten = lovelace.editMode;
+    const { anzahl, art } = bearbeiten ? { anzahl: 0, art: "update" } : neueVersionen(hass);
+    const aus = bearbeiten ? { anzahl: 0, weg: false } : nichtGestartet(hass);
     const views = lovelace.config.views || [];
     let gesetzt = false;
     for (const tab of schatten.querySelectorAll(TAB_ELEMENT)) {
+      const nummer = tabNummer(tab, views);
       let zahl = tab.querySelector(`:scope > .${ZAHL_KLASSE}`);
-      if (anzahl > 0 && tabs.includes(tabNummer(tab, views))) {
+      let rot = tab.querySelector(`:scope > .${ZAHL_AUS_KLASSE}`);
+      if (aus.anzahl > 0 && tabsAus.includes(nummer)) {
+        if (!rot) tab.insertBefore((rot = neueZahl(ZAHL_AUS_KLASSE)), zahl); // rot vor der blauen Zahl
+        rotFuellen(rot, aus);
+        gesetzt = true;
+      } else if (rot) {
+        rot.remove();
+        rot = null;
+      }
+      if (anzahl > 0 && tabs.includes(nummer)) {
         if (!zahl) tab.append((zahl = neueZahl()));
         zahlFuellen(zahl, anzahl, art);
+        const abstand = rot ? "4px" : "8px";
+        if (zahl.style.marginInlineStart !== abstand) zahl.style.marginInlineStart = abstand;
         gesetzt = true;
       } else if (zahl) {
         zahl.remove();
@@ -2931,7 +3400,7 @@
     type: TAG,
     name: "peBs Portainer-Updates",
     description:
-      "Je App aus Portainer ein Aufklapp-Bereich: installierte und neueste Version, Release-Notes und Update-Anleitung. Aufgeklappt nur bei neuer Version.",
+      "Läuft alles? oben (Portainer, Stacks, Container – mit Starten) und je App aus Portainer ein Aufklapp-Bereich: installierte und neueste Version, Release-Notes und Update-Anleitung. Aufgeklappt nur bei neuer Version.",
     preview: false,
   });
   console.info(`%c PORTAINER-UPDATES-KARTE %c ${VERSION} `, "color:#fff;background:#13bef9;font-weight:600", "color:#13bef9");

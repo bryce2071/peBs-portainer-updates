@@ -124,14 +124,22 @@ class DataUpdateCoordinator[T]:
         self.update_interval = update_interval
         self.data: Any = None
         self.last_update_success = True
+        self.last_exception: BaseException | None = None
         self._zuhoerer: list[Callable[[], None]] = []
 
     async def async_refresh(self) -> None:
         try:
             self.data = await self._async_update_data()  # type: ignore[attr-defined]
             self.last_update_success = True
-        except UpdateFailed:
+        except UpdateFailed as err:
             self.last_update_success = False
+            self.last_exception = err
+        for zuhoerer in list(self._zuhoerer):
+            zuhoerer()
+
+    def async_set_updated_data(self, data: Any) -> None:
+        self.data = data
+        self.last_update_success = True
         for zuhoerer in list(self._zuhoerer):
             zuhoerer()
 
@@ -166,6 +174,40 @@ class UpdateEntityFeature(IntFlag):
 
 class UpdateEntity:
     pass
+
+
+class BinarySensorDeviceClass(StrEnum):
+    CONNECTIVITY = "connectivity"
+
+
+class BinarySensorEntity:
+    pass
+
+
+class SensorStateClass(StrEnum):
+    MEASUREMENT = "measurement"
+
+
+class SensorEntity:
+    pass
+
+
+class ButtonEntity:
+    pass
+
+
+class SwitchEntity:
+    pass
+
+
+class EntitaetenRegister:
+    """Entitäten-Register: nur die Suche nach einer Entitäts-ID (Tests legen Einträge in ``eintraege`` an)."""
+
+    def __init__(self) -> None:
+        self.eintraege: dict[tuple[str, str, str], str] = {}
+
+    def async_get_entity_id(self, plattform: str, domain: str, unique_id: str) -> str | None:
+        return self.eintraege.get((plattform, domain, unique_id))
 
 
 class DeviceEntryType(StrEnum):
@@ -283,18 +325,38 @@ class Eintraege:
         return True
 
 
+class Bus:
+    def __init__(self) -> None:
+        self.ereignisse: list[tuple[str, dict[str, Any]]] = []
+
+    def async_fire(self, art: str, daten: dict[str, Any] | None = None) -> None:
+        self.ereignisse.append((art, dict(daten or {})))
+
+
 class FakeHass:
     def __init__(self, sitzung: Any) -> None:
         self.sitzung = sitzung
         self.geraete = GeraeteRegister()
+        self.entitaeten = EntitaetenRegister()
         self.data: dict[str, Any] = {}
         self.config_entries = Eintraege()
         self.aufgaben: list[asyncio.Task[Any]] = []
+        self.bus = Bus()
 
     def async_create_background_task(self, coro: Any, name: str) -> asyncio.Task[Any]:
         aufgabe = asyncio.get_running_loop().create_task(coro, name=name)
         self.aufgaben.append(aufgabe)
         return aufgabe
+
+    def async_create_task(self, coro: Any, name: str | None = None) -> asyncio.Task[Any]:
+        return self.async_create_background_task(coro, name or "aufgabe")
+
+
+def _datum_lesen(text: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
 
 
 def installieren() -> None:
@@ -315,7 +377,7 @@ def installieren() -> None:
         utcnow=lambda: UHR.jetzt,
         as_local=lambda d: d.astimezone(ZEITZONE),
         utc_from_timestamp=lambda ts: datetime.fromtimestamp(ts, tz=UTC),
-        parse_datetime=lambda text: datetime.fromisoformat(text),
+        parse_datetime=_datum_lesen,
     )
     _modul("homeassistant.helpers.aiohttp_client", async_get_clientsession=lambda hass, verify_ssl=True: hass.sitzung)
     _modul(
@@ -325,6 +387,15 @@ def installieren() -> None:
         CoordinatorEntity=CoordinatorEntity,
     )
     _modul("homeassistant.components.update", UpdateEntity=UpdateEntity, UpdateEntityFeature=UpdateEntityFeature)
+    _modul(
+        "homeassistant.components.binary_sensor",
+        BinarySensorEntity=BinarySensorEntity,
+        BinarySensorDeviceClass=BinarySensorDeviceClass,
+    )
+    _modul("homeassistant.components.sensor", SensorEntity=SensorEntity, SensorStateClass=SensorStateClass)
+    _modul("homeassistant.components.button", ButtonEntity=ButtonEntity)
+    _modul("homeassistant.components.switch", SwitchEntity=SwitchEntity)
+    _modul("homeassistant.helpers.entity_registry", async_get=lambda hass: hass.entitaeten)
     _modul(
         "homeassistant.helpers.device_registry",
         DeviceEntryType=DeviceEntryType,

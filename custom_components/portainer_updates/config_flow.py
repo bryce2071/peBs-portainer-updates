@@ -1,8 +1,8 @@
 """Einrichtung (Portainer-Adresse und Zugriffsschlüssel), neue Anmeldung, Neukonfiguration und Optionen.
 
-Optionen als Menü: „Allgemein“ (wie oft fragen), „App anpassen“ (Name, GitHub-Repo, Haupt-Container, eigener
-Hinweis, ausblenden), „Snapshot vor Updates“ (Zugang zur DSM) und „Speichern“. Die App-Liste kommt aus der laufenden
-Integration.
+Optionen als Menü: „Allgemein“ (wie oft fragen, nach wie vielen Minuten Ausfall selbst starten), „App anpassen“
+(Name, GitHub-Repo, Haupt-Container, eigener Hinweis, darf gestoppt sein, ausblenden), „Snapshot vor Updates“ (Zugang
+zur DSM) und „Speichern“. Die App-Liste kommt aus der laufenden Integration – samt in Portainer gestoppten Stacks.
 
 Zugang zur DSM: Benutzer und Passwort, bei 2-Faktor-Anmeldung einmal der Code – die DSM gibt dafür eine Gerätefreigabe
 zurück, mit der später kein Code mehr nötig ist. Jeder Versuch ist genau eine Anmeldung, ohne automatische
@@ -52,12 +52,15 @@ from .const import (
     CONF_SSL_PRUEFEN,
     CONF_URL,
     DOMAIN,
+    APP_GESTOPPT_OK,
     NAME,
     OPT_APPS,
     OPT_GITHUB_STD,
     OPT_PORTAINER_MIN,
+    OPT_SELBST_STARTEN_MIN,
     STANDARD_GITHUB_STD,
     STANDARD_PORTAINER_MIN,
+    STANDARD_SELBST_STARTEN_MIN,
     STANDARD_DSM_URL,
     STANDARD_URL,
 )
@@ -173,9 +176,22 @@ class PortainerUpdatesOptionsFlow(OptionsFlow):
         return self._optionen
 
     def _apps(self) -> dict[str, dict[str, Any]]:
+        """Apps aus dem letzten Abgleich – dazu in Portainer gestoppte Stacks, die dort (noch) fehlen."""
         kern = getattr(self.config_entry, "runtime_data", None)
         daten = getattr(kern, "data", None) or {}
-        return daten.get("apps") or {}
+        apps = dict(daten.get("apps") or {})
+        zustand = getattr(kern, "zustand", None)
+        for app_id, e in ((getattr(zustand, "data", None) or {}).get("einheiten") or {}).items():
+            apps.setdefault(
+                app_id,
+                {
+                    "name": e.get("name"),
+                    "stack": e.get("stack"),
+                    "container": e.get("haupt"),
+                    "container_namen": [c.get("name") for c in e.get("container") or []],
+                },
+            )
+        return apps
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return self.async_show_menu(step_id="init", menu_options=["allgemein", "app_waehlen", "dsm", "speichern"])
@@ -187,6 +203,9 @@ class PortainerUpdatesOptionsFlow(OptionsFlow):
         if user_input is not None:
             self._opt[OPT_PORTAINER_MIN] = int(user_input[OPT_PORTAINER_MIN])
             self._opt[OPT_GITHUB_STD] = int(user_input[OPT_GITHUB_STD])
+            self._opt[OPT_SELBST_STARTEN_MIN] = int(
+                user_input.get(OPT_SELBST_STARTEN_MIN, STANDARD_SELBST_STARTEN_MIN)
+            )
             return await self.async_step_init()
         schema = vol.Schema(
             {
@@ -199,6 +218,12 @@ class PortainerUpdatesOptionsFlow(OptionsFlow):
                     OPT_GITHUB_STD, default=self._opt.get(OPT_GITHUB_STD, STANDARD_GITHUB_STD)
                 ): NumberSelector(
                     NumberSelectorConfig(min=1, max=48, step=1, unit_of_measurement="h", mode=NumberSelectorMode.BOX)
+                ),
+                vol.Required(
+                    OPT_SELBST_STARTEN_MIN,
+                    default=self._opt.get(OPT_SELBST_STARTEN_MIN, STANDARD_SELBST_STARTEN_MIN),
+                ): NumberSelector(
+                    NumberSelectorConfig(min=0, max=240, step=1, unit_of_measurement="min", mode=NumberSelectorMode.BOX)
                 ),
             }
         )
@@ -215,7 +240,8 @@ class PortainerUpdatesOptionsFlow(OptionsFlow):
             SelectOptionDict(
                 value=app_id,
                 label=f"{app['name']} ({app.get('stack') or app.get('container')})"
-                + (" – ausgeblendet" if app.get("ausgeblendet") else ""),
+                + (" – ausgeblendet" if app.get("ausgeblendet") else "")
+                + (" – darf gestoppt sein" if (self._opt[OPT_APPS].get(app_id) or {}).get(APP_GESTOPPT_OK) else ""),
             )
             for app_id, app in sorted(apps.items(), key=lambda e: str(e[1].get("name")).lower())
         ]
@@ -244,6 +270,7 @@ class PortainerUpdatesOptionsFlow(OptionsFlow):
                     "repo": repo or "",
                     "haupt": str(user_input.get("haupt") or ""),
                     "hinweis": str(user_input.get("hinweis") or "").strip(),
+                    APP_GESTOPPT_OK: bool(user_input.get(APP_GESTOPPT_OK)),
                     "aus": bool(user_input.get("aus")),
                 }
                 neu = {k: v for k, v in neu.items() if v}
@@ -268,6 +295,7 @@ class PortainerUpdatesOptionsFlow(OptionsFlow):
         felder[vol.Optional("hinweis", description=vorschlag(alt.get("hinweis")))] = TextSelector(
             TextSelectorConfig(multiline=True)
         )
+        felder[vol.Optional(APP_GESTOPPT_OK, default=bool(alt.get(APP_GESTOPPT_OK)))] = BooleanSelector()
         felder[vol.Optional("aus", default=bool(alt.get("aus")))] = BooleanSelector()
         return self.async_show_form(
             step_id="app",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "portainer_updates"
 NAME = "peBs Portainer-Updates"
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 
 # Einrichtung (data)
 CONF_URL = "url"
@@ -24,9 +24,12 @@ DSM_SCHLUESSEL = (CONF_DSM_URL, CONF_DSM_BENUTZER, CONF_DSM_PASSWORT, CONF_DSM_G
 # Optionen
 OPT_PORTAINER_MIN = "portainer_minuten"  # so oft Portainer fragen
 OPT_GITHUB_STD = "github_stunden"  # so oft je App bei GitHub nach einer neuen Version fragen
-OPT_APPS = "apps"  # je App-ID: {"name", "repo", "haupt", "aus", "hinweis"}
+OPT_APPS = "apps"  # je App-ID: {"name", "repo", "haupt", "aus", "hinweis", "gestoppt_ok"}
+OPT_SELBST_STARTEN_MIN = "selbst_starten_minuten"  # nach so vielen Minuten Ausfall selbst starten (0 = nie)
 STANDARD_PORTAINER_MIN = 15
 STANDARD_GITHUB_STD = 6
+STANDARD_SELBST_STARTEN_MIN = 15
+APP_GESTOPPT_OK = "gestoppt_ok"  # je App: darf gestoppt sein – nicht prüfen, nicht starten
 
 # Abfragen
 ZEITLIMIT_S = 20
@@ -45,7 +48,19 @@ KARTE_URL = f"{STATIC_URL}/{KARTE_DATEI}?v={VERSION}"
 DIENST_PRUEFEN = "pruefen"
 DIENST_ANTWORTEN = "antworten"
 DIENST_INSTALLIEREN = "installieren"
+DIENST_STARTEN = "starten"
 
 # Installieren
 LAUF_ANZEIGEN_H = 12  # so lange steht ein abgeschlossenes Update noch in der Karte
 HUB_ABSTAND_H = 24  # so oft je Begleiter-Image bei Docker Hub nach neuen Hauptversionen fragen
+
+# Läuft alles? – Portainer, Stacks und Container prüfen und bei Bedarf starten
+ZUSTAND_TAKT_S = 60  # so oft nachsehen, ob alles läuft
+SELBST_STARTEN_VERSUCHE = 3  # so oft je Ausfall selbst starten – danach erst wieder, wenn es zwischendurch lief
+START_PRUEFEN_S = 90  # so lange nach dem Starten prüfen, ob alles läuft
+START_TAKT_S = 5  # in diesem Abstand
+START_MINDESTENS_S = 15  # erst nach dieser Zeit gilt ein gestarteter Container als „läuft“ (stürzt nicht gleich ab)
+START_ANZEIGEN_H = 24  # so lange steht das Ergebnis eines Starts oben in der Karte
+GERAET_ZUSTAND = "zustand"  # Kennung des Geräts „peBs Portainer-Updates“ mit Schalter, Knopf und Sensoren
+ZUSTAND_MARKER = "portainer_updates_zustand"  # Kennzeichen am Sensor „Nicht gestartet“, an dem ihn die Karte findet
+EREIGNIS_GESTARTET = "portainer_updates_gestartet"  # nach jedem Start (Knopf, Dienst oder selbst)

@@ -7,6 +7,12 @@ Update-Anleitung mit der konkreten neuen Image-Zeile steht immer drin. Neue Stac
 Gibt es neue Versionen, steht ihre **Anzahl im Tab-Titel** des Dashboards, auf dem die Karte liegt – so sieht man sie
 auch von den anderen Tabs aus.
 
+**Läuft alles?** Jede Minute prüft die Integration, ob Portainer antwortet und alle Stacks und Container laufen. Oben
+in der Karte steht „Alles läuft“ oder wie viele Apps nicht gestartet sind (rot, auch im Tab-Titel) – mit **Starten**
+je App, **Alle starten** und dem Knopf **Gestoppte starten** für Automationen. Ist etwas 15 Minuten lang ausgefallen,
+**startet die Integration es selbst** (höchstens 3-mal je Ausfall); ob das geklappt hat, steht oben in der Karte.
+Antwortet Portainer selbst nicht, startet sie ihn über die DSM.
+
 Das **Update selbst** startest du nur in der Karte (unter Einstellungen → Updates steht ein Link dorthin): neues Image laden,
 Stack stoppen, **Snapshot** vom docker-Ordner (Synology Snapshot Replication), neue Version eintragen, starten und
 warten, bis alles läuft – mit Fortschrittsbalken, der laufende Schritt blinkt. Vorher prüft die Integration die
@@ -16,6 +22,9 @@ Hauptversionen der Begleiter-Container.
 *English: Shows for every app in Portainer which version is running and whether GitHub has a newer stable
 release – as update entities (with release notes and skip) and in a card with one collapsible section per app,
 expanded only when an update is available; the number of available updates is shown in the dashboard tab title.
+Every minute it also checks whether Portainer responds and all stacks and containers are running, offers start
+buttons, and restarts apps that have been down for 15 minutes by itself (at most 3 times per outage; Portainer itself
+via Synology DSM); the result is shown at the top of the card.
 Updates are installed from the card only (pull, stop, Synology
 snapshot, change the image line, redeploy, wait) with a progress display; Portainer itself is updated through
 Portainer's official updater container. Release notes of all intermediate versions are scanned for
@@ -46,12 +55,14 @@ database/companion requirements. New Portainer stacks appear automatically. Germ
    ```
 
    Optional: `icon`, `stil: subtitle` (kleinere App-Überschriften), `sortierung: name` (statt „Apps mit Update
-   zuerst“), `nur_updates: true` (nur Apps mit neuer Version), `anzahl_im_tab: false` (keine Zahl im Tab-Titel).
-   Alles auch im visuellen Editor.
+   zuerst“), `nur_updates: true` (nur Apps mit neuer Version), `anzahl_im_tab: false` (keine Zahl der Updates im
+   Tab-Titel), `gestoppte_im_tab: false` (keine rote Zahl nicht gestarteter Apps im Tab-Titel). Alles auch im
+   visuellen Editor.
 
    **Anzahl im Tab-Titel:** Gibt es neue Versionen, steht ihre Zahl als kleine Farbfläche hinter dem Titel des Tabs,
-   auf dem die Karte liegt – blau, magenta, sobald eine neue Hauptversion dabei ist. Sie erscheint und verschwindet
-   von selbst, auch während ein anderer Tab offen ist; im Bearbeiten-Modus des Dashboards wird sie nicht angezeigt.
+   auf dem die Karte liegt – blau, magenta, sobald eine neue Hauptversion dabei ist. Davor steht rot die Zahl der
+   Apps, die nicht laufen („!“, wenn Portainer selbst nicht antwortet). Beide erscheinen und verschwinden von selbst,
+   auch während ein anderer Tab offen ist; im Bearbeiten-Modus des Dashboards werden sie nicht angezeigt.
 
 ## So arbeitet die Integration
 
@@ -69,7 +80,26 @@ database/companion requirements. New Portainer stacks appear automatically. Germ
 | Hinweise | „Breaking changes“ stehen als Hinweis dabei, ebenso eine neue Hauptversion der App (muss bestätigt werden). |
 | Hauptversionen | Für Begleiter mit Hauptversion im Tag (`postgres:16`, `redis:7`) fragt sie einmal am Tag Docker Hub nach der neuesten Hauptversion und zeigt sie an. |
 | Gestoppte Stacks | Portainer entfernt beim Stoppen die Container; die App bleibt trotzdem sichtbar, solange der Stack existiert. |
+| Läuft alles? | Jede Minute, unabhängig vom Abgleich – siehe unten. |
 | Aufräumen | Verschwindet ein Stack aus Portainer oder blendest du eine App aus, entfernt die Integration ihr Gerät – aber nur, wenn alle Portainer-Umgebungen geantwortet haben. |
+
+## Läuft alles? – prüfen und starten
+
+Jede Minute fragt die Integration Portainer, ob er antwortet und ob alle Stacks und Container laufen – unabhängig vom
+Abgleich der Versionen.
+
+| Was | Wie |
+| --- | --- |
+| Läuft nicht | Eine App läuft nicht, wenn einer ihrer Container nicht läuft – Datenbank, Redis & Co. eingeschlossen – oder ihr Stack in Portainer gestoppt ist. Ein Begleiter, der sich sauber beendet hat (`Exited (0)`), während die App läuft, war eine einmalige Aufgabe (z. B. eine Migration) und zählt nicht; Datenbanken & Co. zählen immer. Pausierte Container gelten als bewusst angehalten. Portainers Updater und nie gestartete Hilfs-Container ohne Stack zählen nicht. |
+| Anzeige | Oben in der Karte „Alles läuft“ (grün) oder „2 nicht gestartet“ (rot) mit Grund (z. B. „Mealie-DB und Mealie beendet“, „beendet (Code 137)“, „startet ständig neu“), seit wann und wann die Integration selbst startet. Die rote Zahl steht auch im Tab-Titel. In den App-Bereichen steht der aktuelle Stand samt „Starten“. |
+| Starten | **Starten** je App, **Alle starten** (ab zwei Apps), der Knopf **Gestoppte starten** oder der Dienst `portainer_updates.starten`: beendete Container in der richtigen Reihenfolge – Datenbank, Redis & Co. zuerst, die App zuletzt –, in Portainer gestoppte Stacks über Portainer („Start this stack“). Danach prüft die Integration bis zu 90 Sekunden, ob alles läuft (frühestens nach 15 Sekunden gilt es – stürzt nichts gleich wieder ab). |
+| Selbst starten | Läuft eine App 15 Minuten lang nicht (Optionen → „Wie oft nachsehen und selbst starten“, 0 = nie), startet die Integration sie selbst – höchstens **3-mal je Ausfall**, danach wartet sie auf dich. Ein neuer Ausfall beginnt erst, wenn die App zwischendurch so lange lief (mindestens 10 Minuten) – eine flatternde App startet so nicht endlos neu. Nicht während eines Updates, nicht bei Stacks, die in Portainer gestoppt wurden (die hat jemand bewusst angehalten), und nicht, solange der Schalter **Automatisch starten** aus ist. |
+| Ergebnis | Oben in der Karte: „Gestartet – Mealie läuft wieder.“ (grün), „Teilweise gestartet“ (orange) oder „Starten hat nicht geklappt“ (rot) mit Grund, dazu ob von Hand oder selbst. Bleibt 24 Stunden oder bis du es wegklickst. Nach jedem Start kommt das Ereignis `portainer_updates_gestartet` (`ausloeser`, `status`, `meldung`, `apps`). |
+| Portainer antwortet nicht | Mit dem Zugang zur DSM (Optionen → Snapshot vor Updates) startet die Integration den Portainer-Container über den Container Manager (`SYNO.Docker.Container`) – selbst nach der Ausfallzeit oder mit dem Knopf. Läuft der Container laut DSM, antwortet aber nicht, sagt sie das (dann hilft nur Neustarten in der DSM). Lehnt die DSM die Anmeldung ab, versucht sie es nicht selbst wieder, bis du dich in den Optionen neu anmeldest – sonst sperrt die DSM die Adresse von Home Assistant. Ohne Zugang zur DSM meldet sie nur, dass Portainer nicht antwortet. |
+| Bewusst gestoppt | Optionen → App anpassen → **Darf gestoppt sein**: die App zählt nicht mit und wird nicht gestartet (ausdrücklich gewählt per Dienst oder „Starten“ schon). |
+
+Antwortet Portainer beim Start von Home Assistant nicht, lädt die Integration trotzdem: „Läuft alles?“ meldet das,
+und die Apps erscheinen, sobald Portainer wieder antwortet.
 
 ## Update aus Home Assistant
 
@@ -130,6 +160,18 @@ Wiederholung, denn nach 5 Fehlversuchen sperrt die DSM die Adresse (automatische
 
 ## Entitäten
 
+Gerät **peBs Portainer-Updates** (Läuft alles?):
+
+- `binary_sensor.pebs_portainer_updates_portainer_erreichbar` – **Portainer erreichbar** (an, solange Portainer
+  antwortet; Attribute `nicht_erreichbar_seit`, `fehler`).
+- `sensor.pebs_portainer_updates_nicht_gestartet` – **Nicht gestartet**: Zahl der Apps, die nicht laufen (ohne
+  „Darf gestoppt sein“; leer, solange Portainer nicht antwortet). Attribute: `nicht_laufend` (je App Grund, seit,
+  nächster Versuch, Versuche, Link), `ausgenommen`, `anzahl_apps`, `laufen`, `portainer`, `start_laeuft`,
+  `letzter_start`, `selbst_starten`, `selbst_starten_minuten`.
+- `button.pebs_portainer_updates_gestoppte_starten` – **Gestoppte starten**.
+- `switch.pebs_portainer_updates_automatisch_starten` – **Automatisch starten** (selbst starten an/aus; bleibt nach
+  einem Neustart erhalten).
+
 Je App ein Gerät (Hersteller „Portainer“, Link zum Stack in Portainer) mit der Update-Entität **App-Update**,
 z. B. `update.paperless_ngx_app_update`:
 
@@ -151,14 +193,17 @@ Dienste:
   ließen), `begleiter_uebergehen` (startet trotz „Datenbank zuerst“). Startet im Hintergrund.
 - **`portainer_updates.antworten`** – `entity_id`, `fortsetzen`: Antwort, wenn ein Update angehalten hat, weil der
   Snapshot nicht ging (`true` = ohne Snapshot weiter, `false` = abbrechen).
+- **`portainer_updates.starten`** – ohne Angabe alles, was nicht läuft (wie der Knopf); mit `entity_id` (Update-Entität)
+  oder `app_id` (z. B. `2_mealie`) nur diese App. `warten: true` kehrt erst zurück, wenn das Starten fertig ist.
 
 ## Optionen
 
 **Einstellungen → Geräte & Dienste → peBs Portainer-Updates → Konfigurieren**
 
-- **Wie oft nachsehen:** Portainer (Standard 15 min) und GitHub je App (Standard 6 h).
+- **Wie oft nachsehen und selbst starten:** Portainer (Standard 15 min), GitHub je App (Standard 6 h) und nach wie
+  vielen Minuten Ausfall die Integration selbst startet (Standard 15, 0 = nie).
 - **App anpassen:** Anzeigename, GitHub-Repo (`Besitzer/Repo` oder Adresse), Haupt-Container, eigener Hinweis
-  (steht in der Karte) oder ausblenden.
+  (steht in der Karte), darf gestoppt sein (nicht prüfen, nicht starten) oder ausblenden.
 - **Snapshot vor Updates:** Zugang zur DSM (siehe oben) – wird gespeichert, sobald die Anmeldung klappt.
 
 Lehnt Portainer den Zugriffsschlüssel ab, meldet Home Assistant das unter Einstellungen; dort trägst du einen neuen

@@ -50,21 +50,23 @@
       "init": {
         "title": "peBs Portainer-Updates",
         "menu_options": {
-          "allgemein": "How often to check",
+          "allgemein": "How often to check and start by itself",
           "app_waehlen": "Adjust an app",
           "dsm": "Snapshot before updates (DSM access)",
           "speichern": "Save and close"
         }
       },
       "allgemein": {
-        "title": "How often to check",
+        "title": "How often to check and start by itself",
         "data": {
           "portainer_minuten": "Query Portainer every",
-          "github_stunden": "Check GitHub per app every"
+          "github_stunden": "Check GitHub per app every",
+          "selbst_starten_minuten": "Start by itself after"
         },
         "data_description": {
           "portainer_minuten": "Which apps exist and which version is running.",
-          "github_stunden": "Look for a new version. Without sign-in GitHub allows 60 requests per hour."
+          "github_stunden": "Look for a new version. Without sign-in GitHub allows 60 requests per hour.",
+          "selbst_starten_minuten": "If a stack or container is down this long, the integration starts it by itself – at most 3 times per outage. 0 = never (the button “Start stopped apps” still works)."
         }
       },
       "app_waehlen": {
@@ -81,6 +83,7 @@
           "repo": "GitHub repository",
           "haupt": "Main container",
           "hinweis": "Own note",
+          "gestoppt_ok": "May be stopped",
           "aus": "Hide"
         },
         "data_description": {
@@ -88,6 +91,7 @@
           "repo": "owner/repo or the GitHub address, e.g. Freika/dawarich. Leave empty to detect it automatically.",
           "haupt": "Its version counts. The other containers of the stack are listed below it.",
           "hinweis": "Shown in the card for this app, e.g. what to keep in mind when updating.",
+          "gestoppt_ok": "Do not check and do not start by itself – for apps that stay stopped on purpose. They are not counted under “Not running” either.",
           "aus": "No entity and no card entry for this app."
         }
       },
@@ -131,6 +135,26 @@
     "update": {
       "app": {
         "name": "App update"
+      }
+    },
+    "binary_sensor": {
+      "portainer_erreichbar": {
+        "name": "Portainer reachable"
+      }
+    },
+    "sensor": {
+      "nicht_gestartet": {
+        "name": "Not running"
+      }
+    },
+    "button": {
+      "starten": {
+        "name": "Start stopped apps"
+      }
+    },
+    "switch": {
+      "selbst_starten": {
+        "name": "Start automatically"
       }
     }
   },
@@ -187,6 +211,24 @@
         "fortsetzen": {
           "name": "Continue without snapshot",
           "description": "On: continue without snapshot. Off: cancel (the app keeps running with the old version)."
+        }
+      }
+    },
+    "starten": {
+      "name": "Start stopped apps",
+      "description": "Starts what is not running: exited containers (database & co. first, the app last) and stacks stopped in Portainer – or just one app. If Portainer itself does not respond, the integration starts the Portainer container via DSM (access from “Snapshot before updates”). Apps marked “May be stopped” are skipped unless chosen explicitly. Runs in the background; the result is shown at the top of the card.",
+      "fields": {
+        "entity_id": {
+          "name": "App",
+          "description": "Update entity of the app – leave empty for all."
+        },
+        "app_id": {
+          "name": "App ID",
+          "description": "Instead of the entity: the app ID (e.g. 2_mealie) as used by the card."
+        },
+        "warten": {
+          "name": "Wait",
+          "description": "Return only when starting has finished (up to about 2 minutes) – for scripts."
         }
       }
     }

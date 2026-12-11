@@ -35,3 +35,18 @@ antworten:
       default: false
       selector:
         boolean:
+starten:
+  fields:
+    entity_id:
+      selector:
+        entity:
+          integration: portainer_updates
+          domain: update
+    app_id:
+      example: "2_mealie"
+      selector:
+        text:
+    warten:
+      default: false
+      selector:
+        boolean:

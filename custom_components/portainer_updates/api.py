@@ -335,14 +335,14 @@ class DsmApi:
             raise DsmFehler("unerwartete Antwort der DSM")
         return ergebnis
 
-    async def _api(self, name: str) -> tuple[str, int]:
+    async def _api(self, name: str, paket: str = "Snapshot Replication") -> tuple[str, int]:
         if name not in self._apis:
             ergebnis = await self._anfrage(
                 "query.cgi", {"api": "SYNO.API.Info", "version": "1", "method": "query", "query": name}
             )
             info = (ergebnis.get("data") or {}).get(name)
             if not ergebnis.get("success") or not isinstance(info, dict):
-                raise DsmFehler(f"Die DSM kennt {name} nicht – ist Snapshot Replication installiert?")
+                raise DsmFehler(f"Die DSM kennt {name} nicht – ist {paket} installiert?")
             self._apis[name] = info
         info = self._apis[name]
         return str(info.get("path") or "entry.cgi"), int(info.get("maxVersion") or 1)
@@ -415,6 +415,52 @@ class DsmApi:
             nummer = int(((ergebnis.get("error") or {}).get("code")) or 0)
             raise DsmFehler(DSM_FEHLER.get(nummer, f"Snapshot abgelehnt (Fehler {nummer})"), nummer)
         return str(ergebnis.get("data") or "")
+
+    # ---------- Container Manager (Portainer starten, wenn er nicht antwortet) ----------
+
+    DOCKER = "SYNO.Docker.Container"
+
+    async def docker_container(self) -> list[dict[str, Any]]:
+        """Alle Container laut Container Manager (auch gestoppte)."""
+        if not self._sid:
+            raise DsmFehler("nicht angemeldet")
+        pfad, _ = await self._api(self.DOCKER, "Container Manager")
+        ergebnis = await self._anfrage(
+            pfad,
+            {
+                "api": self.DOCKER,
+                "version": "1",
+                "method": "list",
+                "limit": "-1",
+                "offset": "0",
+                "type": "all",
+                "_sid": self._sid,
+            },
+        )
+        if not ergebnis.get("success"):
+            nummer = int(((ergebnis.get("error") or {}).get("code")) or 0)
+            raise DsmFehler(DSM_FEHLER.get(nummer, f"Container-Liste abgelehnt (Fehler {nummer})"), nummer)
+        daten = ergebnis.get("data")
+        liste = daten.get("containers") if isinstance(daten, dict) else daten
+        return [c for c in liste or [] if isinstance(c, dict)]
+
+    async def docker_starten(self, name: str) -> None:
+        """Container starten. Den Namen erst als Text, dann (falls abgelehnt) als JSON – beide Schreibweisen kommen
+        in der DSM vor; ein zweites Starten schadet nicht (läuft er schon, ändert sich nichts)."""
+        if not self._sid:
+            raise DsmFehler("nicht angemeldet")
+        pfad, _ = await self._api(self.DOCKER, "Container Manager")
+        nummer = 0
+        for wert in (name, json.dumps(name)):
+            ergebnis = await self._anfrage(
+                pfad, {"api": self.DOCKER, "version": "1", "method": "start", "name": wert, "_sid": self._sid}
+            )
+            if ergebnis.get("success"):
+                return
+            nummer = int(((ergebnis.get("error") or {}).get("code")) or 0)
+            if nummer in (105, 106, 107, 119):  # Rechte oder Sitzung – eine andere Schreibweise hilft nicht
+                break
+        raise DsmFehler(DSM_FEHLER.get(nummer, f"Container {name} ließ sich nicht starten (Fehler {nummer})"), nummer)
 
 
 # ---------------------------------------------------------------- Docker Hub (Hauptversionen der Begleiter)

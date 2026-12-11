@@ -350,6 +350,7 @@ def _container_eintrag(umgebung: dict[str, Any], daten: dict[str, Any]) -> dict[
     installiert, quelle = installierte_version(bild.get("tag"), labels)
     return {
         "name": name,
+        "cid": daten.get("Id"),
         "image": image,
         "bild": bild,
         "labels": labels,
@@ -398,6 +399,36 @@ def gestoppte_behalten(
             apps[app_id] = kopie
 
 
+def _gruppen(
+    container: list[dict[str, Any]], weglassen: Any = None
+) -> dict[str, list[dict[str, Any]]]:
+    """Container je App: je Compose-Stack eine Gruppe, sonst je Container eine (nach Namen sortiert).
+
+    Die Kennung ist bei apps_bilden und einheiten_bilden dieselbe (Umgebung + Stack bzw. Container).
+    """
+    gruppen: dict[str, list[dict[str, Any]]] = {}
+    for eintrag in container:
+        c = _container_eintrag(eintrag.get("umgebung") or {}, eintrag.get("daten") or {})
+        if weglassen is not None and weglassen(c):
+            continue
+        schluessel = c["projekt"] or c["name"]
+        gruppen.setdefault(slug(f"{c['umgebung_id']}_{schluessel}"), []).append(c)
+    for mitglieder in gruppen.values():
+        mitglieder.sort(key=lambda c: c["name"])
+    return gruppen
+
+
+def _haupt(mitglieder: list[dict[str, Any]], opt: dict[str, Any]) -> dict[str, Any]:
+    """Haupt-Container: aus den Optionen, sonst der beste Kandidat ohne Datenbank & Co."""
+    kandidaten = [c for c in mitglieder if not c["helfer"]] or mitglieder
+    gewaehlt = next((c for c in mitglieder if c["name"] == opt.get("haupt")), None)
+    return gewaehlt or _bevorzugt(kandidaten, mitglieder[0]["projekt"])
+
+
+def _app_name(haupt: dict[str, Any], opt: dict[str, Any], projekt: str | None, repo: str | None) -> str:
+    return str(opt.get("name") or "").strip() or anzeigename(repo, projekt or haupt["name"])
+
+
 def nie_gestartet_ohne_stack(c: dict[str, Any]) -> bool:
     """Container ohne Stack, der nie lief (Zustand „created“) – keine App, sondern ein Hilfs-Container.
 
@@ -420,27 +451,15 @@ def apps_bilden(
     ``optionen``: je App-ID {"repo", "haupt", "name", "aus", "hinweis"} aus den Optionen der Integration.
     """
     optionen = optionen or {}
-    gruppen: dict[str, list[dict[str, Any]]] = {}
-    for eintrag in container:
-        c = _container_eintrag(eintrag.get("umgebung") or {}, eintrag.get("daten") or {})
-        if nie_gestartet_ohne_stack(c):
-            continue
-        schluessel = c["projekt"] or c["name"]
-        app_id = slug(f"{c['umgebung_id']}_{schluessel}")
-        gruppen.setdefault(app_id, []).append(c)
-
     apps: dict[str, dict[str, Any]] = {}
-    for app_id, mitglieder in gruppen.items():
-        mitglieder.sort(key=lambda c: c["name"])
+    for app_id, mitglieder in _gruppen(container, nie_gestartet_ohne_stack).items():
         opt = optionen.get(app_id) or {}
         projekt = mitglieder[0]["projekt"]
-        kandidaten = [c for c in mitglieder if not c["helfer"]] or mitglieder
-        haupt = next((c for c in mitglieder if c["name"] == opt.get("haupt")), None) or _bevorzugt(kandidaten, projekt)
+        haupt = _haupt(mitglieder, opt)
         repo, repo_quelle = haupt["repo"], haupt["repo_quelle"]
         eigenes_repo = repo_normal(opt.get("repo"))
         if eigenes_repo:
             repo, repo_quelle = eigenes_repo, "option"
-        rohname = projekt or haupt["name"]
         bild = haupt["bild"]
         apps[app_id] = {
             "id": app_id,
@@ -448,7 +467,7 @@ def apps_bilden(
             "stack": projekt,
             "umgebung_id": haupt["umgebung_id"],
             "umgebung": haupt["umgebung"],
-            "name": str(opt.get("name") or "").strip() or anzeigename(repo, rohname),
+            "name": _app_name(haupt, opt, projekt, repo),
             "container": haupt["name"],
             "container_namen": [c["name"] for c in mitglieder],
             "dienst": haupt["dienst"],
@@ -583,6 +602,7 @@ def release_einbauen(
         }
     )
     app["hinweise"] = hinweise(app)
+    app["zustand_hinweis"] = zustand_hinweis(app)
     app["anleitung"] = anleitung(app)
     app["tipp"] = APP_TIPPS.get((app.get("repo") or "").lower())
     return app
@@ -637,12 +657,20 @@ def hinweise(app: dict[str, Any]) -> list[str]:
             f"{app.get('neueste')} ist eine STS-Version mit kurzem Support (bis zur nächsten Version) – "
             "wer Ruhe will, bleibt bei den LTS-Versionen."
         )
+    if zustand_hinweis(app):
+        liste.append(zustand_hinweis(app))
+    return liste
+
+
+def zustand_hinweis(app: dict[str, Any]) -> str | None:
+    """Hinweis, dass die App nicht läuft (Stand des letzten Abgleichs). Die Karte zeigt stattdessen den aktuellen
+    Stand aus „Läuft alles?“ samt Knopf zum Starten, sobald es ihn gibt."""
     if app.get("zustand") == "gestoppt":
         was = f"Der Stack {app['stack']}" if app.get("stack") else f"Der Container {app.get('container')}"
-        liste.append(f"{was} ist gestoppt.")
-    elif app.get("zustand") and app["zustand"] != "running":
-        liste.append(f"Der Container {app['container']} läuft gerade nicht ({app['zustand']}).")
-    return liste
+        return f"{was} ist gestoppt."
+    if app.get("zustand") and app["zustand"] != "running":
+        return f"Der Container {app['container']} läuft gerade nicht ({app['zustand']})."
+    return None
 
 
 def anleitung(app: dict[str, Any]) -> list[str]:
@@ -1309,3 +1337,210 @@ def updater_meldung(logs: Any) -> str | None:
         if text and (eintrag.get("level") in ("error", "fatal") or letzte is None):
             letzte = text
     return letzte[:300] if letzte else None
+
+
+# ---------------------------------------------------------------- Läuft alles? (Stacks und Container prüfen, starten)
+
+STACK_INAKTIV = 2  # Status eines in Portainer gestoppten Stacks (aktiv = 1)
+HILFS_LABELS = ("pebs.portainer-updates.helfer", "io.portainer.updater")  # kurzlebige Hilfs-Container
+GESTOPPT_OK = "gestoppt_ok"  # Option je App: darf gestoppt sein (wie const.APP_GESTOPPT_OK)
+LAEUFT = frozenset({"running", "paused"})  # pausiert = bewusst angehalten, zählt nicht als Ausfall
+STARTBAR = frozenset({"exited", "created", "dead"})
+SELBST_STARTBAR = frozenset({"beendet", "teilweise"})  # in Portainer gestoppte Stacks nur von Hand
+
+
+def ist_hilfscontainer(c: dict[str, Any]) -> bool:
+    """Container, die nicht dauerhaft laufen sollen: Portainers Updater (auch der dieser Integration) und Container
+    ohne Stack, die nie liefen (siehe ``nie_gestartet_ohne_stack``)."""
+    labels = c.get("labels") or {}
+    return nie_gestartet_ohne_stack(c) or any(str(labels.get(k, "")).lower() == "true" for k in HILFS_LABELS)
+
+
+def exit_code(status: Any) -> int | None:
+    """'Exited (137) 2 hours ago' → 137; sonst None."""
+    treffer = re.match(r"^\s*Exited \((-?\d+)\)", str(status or ""))
+    return int(treffer.group(1)) if treffer else None
+
+
+def _einmalige_aufgabe(c: dict[str, Any], haupt: dict[str, Any] | None) -> bool:
+    """Ein Begleiter, der sich sauber beendet hat (Exited (0)), während die App läuft – z. B. eine Migration.
+
+    Datenbank, Redis & Co. nie: die beenden sich beim Stoppen ebenfalls mit 0, müssen aber laufen.
+    """
+    return (
+        haupt is not None
+        and c is not haupt
+        and not c.get("helfer")
+        and haupt.get("zustand") in LAEUFT
+        and c.get("zustand") == "exited"
+        and exit_code(c.get("status")) == 0
+    )
+
+
+def container_text(c: dict[str, Any]) -> str:
+    """Kurz, was mit einem Container ist, der nicht läuft: „beendet (Code 137)“, „startet ständig neu“ …"""
+    zustand = c.get("zustand")
+    if zustand == "exited":
+        code = exit_code(c.get("status"))
+        return f"beendet (Code {code})" if code not in (None, 0) else "beendet"
+    return {
+        "created": "nie gestartet",
+        "dead": "defekt (dead)",
+        "restarting": "startet ständig neu",
+        "removing": "wird gerade entfernt",
+    }.get(str(zustand), f"Zustand {zustand or 'unbekannt'}")
+
+
+def namen_liste(namen: list[Any]) -> str:
+    """['A'] → 'A', ['A', 'B'] → 'A und B', ['A', 'B', 'C'] → 'A, B und C'."""
+    liste = [str(n) for n in namen if n]
+    if len(liste) <= 1:
+        return liste[0] if liste else ""
+    return ", ".join(liste[:-1]) + " und " + liste[-1]
+
+
+def _grund(aus: list[dict[str, Any]]) -> str:
+    """„Mealie und Mealie-DB beendet · Redis startet ständig neu“ – gleiche Zustände zusammengefasst."""
+    gruppen: dict[str, list[str]] = {}
+    for c in aus:
+        gruppen.setdefault(container_text(c), []).append(c["name"])
+    return " · ".join(f"{namen_liste(namen)} {text}" for text, namen in gruppen.items())
+
+
+def einheit_bewerten(
+    mitglieder: list[dict[str, Any]], haupt: dict[str, Any] | None, stack_inaktiv: bool = False
+) -> dict[str, Any]:
+    """Läuft die App? → zustand, grund, aus (Container, die nicht laufen), zu_starten, startbar.
+
+    zustand: „laeuft“, „beendet“ (die App selbst läuft nicht), „teilweise“ (die App läuft, ein Begleiter nicht),
+    „gestoppt“ (in Portainer gestoppt) oder „startet_neu“ (Docker startet einen Container ständig neu – Starten hilft
+    da nicht). Ein Begleiter, der sich sauber beendet hat, während die App läuft, war eine einmalige Aufgabe.
+    Startreihenfolge: Datenbank & Co. zuerst, die App zuletzt – wie es Compose mit depends_on täte.
+    """
+    aus = [c for c in mitglieder if c.get("zustand") not in LAEUFT and not _einmalige_aufgabe(c, haupt)]
+    startbar = sorted(
+        (c for c in aus if c.get("zustand") in STARTBAR and c.get("cid")),
+        key=lambda c: (c is haupt, not c.get("helfer"), c["name"]),
+    )
+    ergebnis: dict[str, Any] = {
+        "aus": [{"name": c["name"], "text": container_text(c), "status": c.get("status")} for c in aus],
+        "zu_starten": [{"id": c["cid"], "name": c["name"]} for c in startbar],
+    }
+    if stack_inaktiv and not any(c.get("zustand") in LAEUFT for c in mitglieder):
+        return {**ergebnis, "zustand": "gestoppt", "grund": "in Portainer gestoppt", "startbar": True}
+    if not aus:
+        return {**ergebnis, "zustand": "laeuft", "grund": "", "startbar": False}
+    if not startbar:
+        neu = any(c.get("zustand") == "restarting" for c in aus)
+        return {**ergebnis, "zustand": "startet_neu" if neu else "beendet", "grund": _grund(aus), "startbar": False}
+    haupt_laeuft = haupt is not None and haupt.get("zustand") in LAEUFT
+    return {**ergebnis, "zustand": "teilweise" if haupt_laeuft else "beendet", "grund": _grund(aus), "startbar": True}
+
+
+def einheiten_bilden(
+    container: list[dict[str, Any]],
+    stacks: Any = None,
+    optionen: dict[str, dict[str, Any]] | None = None,
+    namen: dict[str, str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Container aus Portainer (wie bei apps_bilden) → je App eine Einheit: läuft sie, und was wäre zu starten?
+
+    Dazu kommen in Portainer gestoppte Stacks – deren Container entfernt Portainer beim Stoppen. Hilfs-Container
+    (Updater, nie gestartete ohne Stack) zählen nicht, ausgeblendete Apps auch nicht. Apps mit „Darf gestoppt sein“
+    stehen mit ``ueberwacht: False`` drin. ``namen``: Anzeigenamen je App-ID (aus dem letzten Abgleich) für gestoppte
+    Stacks, von denen kein Container mehr da ist.
+    """
+    optionen = optionen or {}
+    stack_ids = stack_ids_bilden(stacks)
+    inaktiv = {
+        slug(f"{s.get('EndpointId')}_{s['Name']}"): s
+        for s in (stacks if isinstance(stacks, list) else [])
+        if isinstance(s, dict) and s.get("Status") == STACK_INAKTIV and s.get("Name") is not None
+    }
+    einheiten: dict[str, dict[str, Any]] = {}
+    for app_id, mitglieder in _gruppen(container, ist_hilfscontainer).items():
+        opt = optionen.get(app_id) or {}
+        if opt.get("aus"):
+            continue
+        projekt = mitglieder[0]["projekt"]
+        haupt = _haupt(mitglieder, opt)
+        umgebung = haupt["umgebung_id"]
+        einheiten[app_id] = {
+            "id": app_id,
+            "name": _app_name(haupt, opt, projekt, repo_normal(opt.get("repo")) or haupt["repo"]),
+            "art": "stack" if projekt else "container",
+            "stack": projekt,
+            "stack_id": stack_ids.get((umgebung, str(projekt))) if projekt else None,
+            "umgebung_id": umgebung,
+            "umgebung": haupt["umgebung"],
+            "haupt": haupt["name"],
+            "container": [{"name": c["name"], "zustand": c.get("zustand")} for c in mitglieder],
+            "ueberwacht": not opt.get(GESTOPPT_OK),
+            **einheit_bewerten(mitglieder, haupt, app_id in inaktiv),
+        }
+    for app_id, s in inaktiv.items():
+        opt = optionen.get(app_id) or {}
+        if app_id in einheiten or opt.get("aus"):
+            continue
+        name = str(opt.get("name") or "").strip() or (namen or {}).get(app_id) or anzeigename(None, str(s["Name"]))
+        einheiten[app_id] = {
+            "id": app_id,
+            "name": name,
+            "art": "stack",
+            "stack": str(s["Name"]),
+            "stack_id": s.get("Id"),
+            "umgebung_id": s.get("EndpointId"),
+            "umgebung": None,
+            "haupt": None,
+            "container": [],
+            "ueberwacht": not opt.get(GESTOPPT_OK),
+            **einheit_bewerten([], None, True),
+        }
+    return einheiten
+
+
+def portainer_container_name(container: list[dict[str, Any]]) -> str | None:
+    """Name des Portainer-Containers (Kennzeichen io.portainer.server) – zum Starten über die DSM, falls Portainer
+    einmal nicht antwortet. ``container`` wie bei apps_bilden."""
+    for eintrag in container:
+        daten = eintrag.get("daten") or {}
+        if str((daten.get("Labels") or {}).get(PORTAINER_SERVER_LABEL, "")).lower() == "true":
+            return container_name(daten)
+    return None
+
+
+def dsm_portainer(liste: Any, name: str | None = None) -> dict[str, Any] | None:
+    """Den Portainer-Container in der Liste des Container Managers (DSM) finden: über den Namen, sonst das Image."""
+    eintraege = [c for c in (liste if isinstance(liste, list) else []) if isinstance(c, dict)]
+    if name:
+        for c in eintraege:
+            if str(c.get("name") or "").lstrip("/") == name:
+                return c
+    for c in eintraege:
+        konfig = c.get("Config") if isinstance(c.get("Config"), dict) else {}
+        if image_zerlegen(c.get("image") or konfig.get("Image")).get("repository") in PORTAINER_IMAGES:
+            return c
+    return None
+
+
+def dsm_laeuft(c: dict[str, Any]) -> bool | None:
+    """Läuft ein Container laut Container Manager? None, wenn die Antwort es nicht verrät."""
+    zustand = c.get("State") if isinstance(c.get("State"), dict) else {}
+    status = c.get("status") if isinstance(c.get("status"), str) else zustand.get("Status")
+    if isinstance(status, str) and status:
+        return status.lower() == "running"
+    laeuft = zustand.get("Running")
+    return bool(laeuft) if laeuft is not None else None
+
+
+def start_meldung(apps: list[dict[str, Any]]) -> tuple[str, str]:
+    """(status, meldung) nach einem Start: „erfolgreich“, „teilweise“ oder „fehlgeschlagen“ – mit Grund je App."""
+    gut = [a.get("name") for a in apps if a.get("ok")]
+    schlecht = [a for a in apps if not a.get("ok")]
+    if not apps:
+        return "erfolgreich", "Es war nichts zu starten."
+    teile = [f"{namen_liste(gut)} {'läuft' if len(gut) == 1 else 'laufen'} wieder."] if gut else []
+    for a in schlecht:
+        teile.append(f"{a.get('name')}: {str(a.get('text') or 'ließ sich nicht starten').rstrip('.')}.")
+    status = "erfolgreich" if not schlecht else "teilweise" if gut else "fehlgeschlagen"
+    return status, " ".join(teile)

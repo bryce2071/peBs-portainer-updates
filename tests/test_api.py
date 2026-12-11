@@ -254,6 +254,70 @@ async def test_dsm_fehler() -> None:
         await api.DsmApi(weg, "https://nas:7106", "admin", "pw").anmelden()
 
 
+async def test_dsm_container_manager() -> None:
+    """Liste und Starten über SYNO.Docker.Container – lehnt die DSM den Namen als Text ab, als JSON noch einmal."""
+    namen: list[str] = []
+
+    def info(anfrage: dict[str, Any]) -> Antwort:
+        name = anfrage["data"]["query"]
+        return Antwort(200, {"success": True, "data": {name: {"path": "entry.cgi", "maxVersion": 1}}})
+
+    def entry(anfrage: dict[str, Any]) -> Antwort:
+        daten = anfrage["data"]
+        if daten["api"] == "SYNO.API.Auth":
+            return Antwort(200, {"success": True, "data": {"sid": "s1", "synotoken": "t1"}})
+        assert daten["api"] == "SYNO.Docker.Container" and daten["_sid"] == "s1" and daten["version"] == "1"
+        if daten["method"] == "list":
+            assert (daten["limit"], daten["type"]) == ("-1", "all")
+            return Antwort(200, {"success": True, "data": {"containers": [{"name": "portainer"}, "kaputt"], "total": 2}})
+        namen.append(daten["name"])
+        ok = daten["name"] == '"portainer"'
+        return Antwort(200, {"success": True} if ok else {"success": False, "error": {"code": 120}})
+
+    sitzung = Sitzung()
+    sitzung.antworten["POST /webapi/query.cgi"] = info
+    sitzung.antworten["POST /webapi/entry.cgi"] = entry
+    dsm = api.DsmApi(sitzung, "https://nas:7106", "admin", "pw")
+    with pytest.raises(api.DsmFehler, match="nicht angemeldet"):
+        await dsm.docker_container()
+    await dsm.anmelden()
+    assert await dsm.docker_container() == [{"name": "portainer"}]
+    await dsm.docker_starten("portainer")
+    assert namen == ["portainer", '"portainer"']
+
+    # beide Schreibweisen abgelehnt → Fehler mit Nummer; Rechte fehlen → nicht noch einmal versuchen
+    namen.clear()
+    with pytest.raises(api.DsmFehler, match="ließ sich nicht starten") as fehler:
+        await dsm.docker_starten("gibtsnicht")
+    assert fehler.value.code == 120 and namen == ["gibtsnicht", '"gibtsnicht"']
+
+    def ohne_rechte(anfrage: dict[str, Any]) -> Antwort:
+        if anfrage["data"]["api"] == "SYNO.API.Auth":
+            return Antwort(200, {"success": True, "data": {"sid": "s1"}})
+        namen.append(anfrage["data"].get("name"))
+        return Antwort(200, {"success": False, "error": {"code": 105}})
+
+    namen.clear()
+    sitzung.antworten["POST /webapi/entry.cgi"] = ohne_rechte
+    with pytest.raises(api.DsmFehler, match="Administrator"):
+        await dsm.docker_starten("portainer")
+    assert namen == ["portainer"]
+
+    # Container Manager fehlt
+    ohne = Sitzung()
+    ohne.antworten["POST /webapi/query.cgi"] = lambda anfrage: Antwort(
+        200,
+        {"success": True, "data": {"SYNO.API.Auth": {"path": "entry.cgi", "maxVersion": 7}}}
+        if anfrage["data"]["query"] == "SYNO.API.Auth"
+        else {"success": True, "data": {}},
+    )
+    ohne.antworten["POST /webapi/entry.cgi"] = Antwort(200, {"success": True, "data": {"sid": "s"}})
+    dsm = api.DsmApi(ohne, "https://nas:7106", "admin", "pw")
+    await dsm.anmelden()
+    with pytest.raises(api.DsmFehler, match="Container Manager"):
+        await dsm.docker_container()
+
+
 async def test_docker_hub_hauptversion() -> None:
     sitzung = Sitzung()
     sitzung.antworten["/v2/repositories/library/postgres/tags"] = Antwort(

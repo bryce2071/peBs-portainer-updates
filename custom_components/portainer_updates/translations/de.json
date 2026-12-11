@@ -50,21 +50,23 @@
       "init": {
         "title": "peBs Portainer-Updates",
         "menu_options": {
-          "allgemein": "Wie oft nachsehen",
+          "allgemein": "Wie oft nachsehen und selbst starten",
           "app_waehlen": "App anpassen",
           "dsm": "Snapshot vor Updates (Zugang zur DSM)",
           "speichern": "Speichern und schließen"
         }
       },
       "allgemein": {
-        "title": "Wie oft nachsehen",
+        "title": "Wie oft nachsehen und selbst starten",
         "data": {
           "portainer_minuten": "Portainer abfragen alle",
-          "github_stunden": "Je App bei GitHub nachsehen alle"
+          "github_stunden": "Je App bei GitHub nachsehen alle",
+          "selbst_starten_minuten": "Selbst starten nach"
         },
         "data_description": {
           "portainer_minuten": "Welche Apps es gibt und welche Version läuft.",
-          "github_stunden": "Nach einer neuen Version suchen. Ohne Anmeldung erlaubt GitHub 60 Abfragen je Stunde."
+          "github_stunden": "Nach einer neuen Version suchen. Ohne Anmeldung erlaubt GitHub 60 Abfragen je Stunde.",
+          "selbst_starten_minuten": "Läuft ein Stack oder Container so lange nicht, startet die Integration ihn selbst – höchstens 3-mal je Ausfall. 0 = nie selbst starten (der Knopf „Gestoppte starten“ geht weiter)."
         }
       },
       "app_waehlen": {
@@ -81,6 +83,7 @@
           "repo": "GitHub-Repo",
           "haupt": "Haupt-Container",
           "hinweis": "Eigener Hinweis",
+          "gestoppt_ok": "Darf gestoppt sein",
           "aus": "Ausblenden"
         },
         "data_description": {
@@ -88,6 +91,7 @@
           "repo": "Besitzer/Repo oder die GitHub-Adresse, z. B. Freika/dawarich. Leer lassen, um es automatisch zu ermitteln.",
           "haupt": "Dessen Version zählt. Die übrigen Container des Stacks stehen als Begleiter darunter.",
           "hinweis": "Steht in der Karte bei dieser App, z. B. was du beim Update beachten musst.",
+          "gestoppt_ok": "Nicht prüfen und nicht selbst starten – für Apps, die bewusst gestoppt bleiben. Sie zählen dann auch nicht bei „Nicht gestartet“.",
           "aus": "Keine Entität und kein Eintrag in der Karte für diese App."
         }
       },
@@ -131,6 +135,26 @@
     "update": {
       "app": {
         "name": "App-Update"
+      }
+    },
+    "binary_sensor": {
+      "portainer_erreichbar": {
+        "name": "Portainer erreichbar"
+      }
+    },
+    "sensor": {
+      "nicht_gestartet": {
+        "name": "Nicht gestartet"
+      }
+    },
+    "button": {
+      "starten": {
+        "name": "Gestoppte starten"
+      }
+    },
+    "switch": {
+      "selbst_starten": {
+        "name": "Automatisch starten"
       }
     }
   },
@@ -187,6 +211,24 @@
         "fortsetzen": {
           "name": "Ohne Snapshot fortsetzen",
           "description": "An: ohne Snapshot weitermachen. Aus: abbrechen (die App läuft mit der alten Version weiter)."
+        }
+      }
+    },
+    "starten": {
+      "name": "Gestoppte starten",
+      "description": "Startet, was nicht läuft: beendete Container (Datenbank & Co. zuerst, die App zuletzt) und in Portainer gestoppte Stacks – oder nur eine App. Antwortet Portainer selbst nicht, startet die Integration den Portainer-Container über die DSM (Zugang aus „Snapshot vor Updates“). Apps mit „Darf gestoppt sein“ bleiben aus, außer du wählst sie ausdrücklich. Läuft im Hintergrund, das Ergebnis steht oben in der Karte.",
+      "fields": {
+        "entity_id": {
+          "name": "App",
+          "description": "Update-Entität der App – leer lassen für alle."
+        },
+        "app_id": {
+          "name": "App-ID",
+          "description": "Statt der Entität: die App-ID (z. B. 2_mealie), wie sie die Karte nutzt."
+        },
+        "warten": {
+          "name": "Warten",
+          "description": "Erst zurückkehren, wenn das Starten fertig ist (bis zu etwa 2 Minuten) – für Skripte."
         }
       }
     }

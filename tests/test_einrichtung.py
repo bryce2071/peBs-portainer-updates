@@ -96,12 +96,15 @@ async def test_optionen() -> None:
     assert "haupt" in form["data_schema"].felder
     await flow.async_step_app({"aus": True})
 
-    await flow.async_step_allgemein({"portainer_minuten": 30, "github_stunden": 12})
+    form = await flow.async_step_allgemein()
+    assert form["data_schema"].felder == ["portainer_minuten", "github_stunden", "selbst_starten_minuten"]
+    await flow.async_step_allgemein({"portainer_minuten": 30, "github_stunden": 12, "selbst_starten_minuten": 10})
     ende = await flow.async_step_speichern()
     assert ende["type"] == "create_entry"
     assert ende["data"] == {
         "portainer_minuten": 30,
         "github_stunden": 12,
+        "selbst_starten_minuten": 10,
         "apps": {
             "2_eigenbau": {"repo": "ich/werkzeug", "hinweis": "Vorher sichern"},
             "2_paperlessngx": {"aus": True},

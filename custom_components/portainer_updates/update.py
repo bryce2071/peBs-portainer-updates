@@ -21,7 +21,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import logik
-from .const import DOMAIN, MARKER
+from .const import DOMAIN, GERAET_ZUSTAND, MARKER
 from .kern import PortainerUpdatesKern
 
 # Attribute, die nur die Karte braucht – nicht in der Datenbank speichern
@@ -29,6 +29,7 @@ _NICHT_SPEICHERN = frozenset(
     {
         "anleitung",
         "hinweise",
+        "zustand_hinweis",
         "weitere",
         "eigener_hinweis",
         "tipp",
@@ -65,11 +66,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 
 
 def _aufraeumen(hass: HomeAssistant, entry: ConfigEntry, aktiv: set[str]) -> set[str]:
-    """Geräte von Apps entfernen, die es in Portainer nicht mehr gibt oder die ausgeblendet sind."""
+    """Geräte von Apps entfernen, die es in Portainer nicht mehr gibt oder die ausgeblendet sind – das Gerät
+    „peBs Portainer-Updates“ (Läuft alles?) bleibt."""
     registry = dr.async_get(hass)
     entfernt: set[str] = set()
     for geraet in dr.async_entries_for_config_entry(registry, entry.entry_id):
-        app_ids = {kennung for domain, kennung in geraet.identifiers if domain == DOMAIN}
+        app_ids = {kennung for domain, kennung in geraet.identifiers if domain == DOMAIN and kennung != GERAET_ZUSTAND}
         if app_ids and not app_ids & aktiv:
             registry.async_update_device(geraet.id, remove_config_entry_id=entry.entry_id)
             entfernt |= app_ids
@@ -197,6 +199,7 @@ class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
             "portainer_url": app.get("portainer_url"),
             "weitere": app.get("weitere"),
             "hinweise": app.get("hinweise"),
+            "zustand_hinweis": app.get("zustand_hinweis"),
             "anleitung": app.get("anleitung"),
             "tipp": app.get("tipp"),
             "eigener_hinweis": app.get("hinweis"),
