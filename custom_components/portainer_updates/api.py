@@ -223,6 +223,16 @@ class PortainerApi:
     async def container_starten(self, umgebung_id: Any, container_id: str) -> None:
         await self._senden("POST", self._docker(umgebung_id, f"/containers/{container_id}/start"), zeitlimit=60)
 
+    async def container_regel_setzen(self, umgebung_id: Any, container_id: str, regel: str) -> None:
+        """Neustart-Regel eines Containers ändern (wie docker update --restart) – der Container läuft einfach weiter."""
+        await self._senden(
+            "POST",
+            self._docker(umgebung_id, f"/containers/{container_id}/update"),
+            None,
+            {"RestartPolicy": {"Name": regel, "MaximumRetryCount": 0}},
+            zeitlimit=60,
+        )
+
     async def container_entfernen(self, umgebung_id: Any, container_id: str) -> None:
         await self._senden(
             "DELETE", self._docker(umgebung_id, f"/containers/{container_id}"), {"force": "1"}, zeitlimit=60

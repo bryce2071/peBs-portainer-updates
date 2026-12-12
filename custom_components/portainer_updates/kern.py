@@ -292,6 +292,9 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         """Update (oder feste Version) für eine App starten – mit den Sicherungen aus der Karte."""
         if self.installation_laeuft:
             raise HomeAssistantError("Es läuft schon ein Update – bitte warten, bis es fertig ist.")
+        if self.zustand is not None and self.zustand.start_aktiv:
+            # Starten oder Neustart-Regel umstellen: nicht gleichzeitig am selben Stack arbeiten
+            raise HomeAssistantError(self.zustand.beschaeftigt())
         app = ((self.data or {}).get("apps") or {}).get(app_id)
         if not app:
             raise HomeAssistantError("Diese App gibt es in Portainer nicht (mehr).")

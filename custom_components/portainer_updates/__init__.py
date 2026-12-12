@@ -40,6 +40,7 @@ from homeassistant.helpers.typing import ConfigType
 from .const import (
     DIENST_ANTWORTEN,
     DIENST_INSTALLIEREN,
+    DIENST_NEUSTART_REGEL,
     DIENST_PRUEFEN,
     DIENST_STARTEN,
     DOMAIN,
@@ -126,6 +127,26 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             if zustand is not None:
                 await zustand.async_starten(app_id=app_id, ausloeser=HAND, warten=bool(call.data.get("warten")))
 
+    async def _neustart_regel(call: ServiceCall) -> None:
+        """Neustart-Regel auf „unless-stopped“: alle Apps aus der Warnung – oder nur eine (Entität oder App-ID)."""
+        app_id = call.data.get("app_id") or None
+        geladen = [e for e in hass.config_entries.async_entries(DOMAIN) if e.state is ConfigEntryState.LOADED]
+        if call.data.get("entity_id"):
+            eintrag, app_id = _app_finden(hass, call.data["entity_id"])
+            if eintrag is None:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="keine_app",
+                    translation_placeholders={"entity": call.data["entity_id"]},
+                )
+            geladen = [eintrag]
+        if not geladen:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="nicht_eingerichtet")
+        for eintrag in geladen:
+            zustand = getattr(eintrag.runtime_data, "zustand", None)
+            if zustand is not None:
+                await zustand.async_neustart_regel(app_id=app_id, warten=bool(call.data.get("warten")))
+
     # Wo die Karte steht (meldet sie selbst) – für den Link im Update-Dialog von Home Assistant
     ort: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.karte")
     merker = hass.data.setdefault(DOMAIN, {})
@@ -159,6 +180,18 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         DOMAIN,
         DIENST_STARTEN,
         _starten,
+        schema=vol.Schema(
+            {
+                vol.Optional("entity_id"): cv.entity_id,
+                vol.Optional("app_id"): cv.string,
+                vol.Optional("warten", default=False): cv.boolean,
+            }
+        ),
+    )
+    hass.services.async_register(
+        DOMAIN,
+        DIENST_NEUSTART_REGEL,
+        _neustart_regel,
         schema=vol.Schema(
             {
                 vol.Optional("entity_id"): cv.entity_id,

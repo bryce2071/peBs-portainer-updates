@@ -97,7 +97,8 @@ Abgleich der Versionen.
 | Ergebnis | Oben in der Karte: „Gestartet – Mealie läuft wieder.“ (grün), „Teilweise gestartet“ (orange) oder „Starten hat nicht geklappt“ (rot) mit Grund, dazu ob von Hand oder selbst. Bleibt 24 Stunden oder bis du es wegklickst. Nach jedem Start kommt das Ereignis `portainer_updates_gestartet` (`ausloeser`, `status`, `meldung`, `apps`). |
 | Portainer antwortet nicht | Mit dem Zugang zur DSM (Optionen → Snapshot vor Updates) startet die Integration den Portainer-Container über den Container Manager (`SYNO.Docker.Container`) – selbst nach der Ausfallzeit oder mit dem Knopf. Läuft der Container laut DSM, antwortet aber nicht, sagt sie das (dann hilft nur Neustarten in der DSM). Lehnt die DSM die Anmeldung ab, versucht sie es nicht selbst wieder, bis du dich in den Optionen neu anmeldest – sonst sperrt die DSM die Adresse von Home Assistant. Ohne Zugang zur DSM meldet sie nur, dass Portainer nicht antwortet. |
 | Bewusst gestoppt | Optionen → App anpassen → **Darf gestoppt sein**: die App zählt nicht mit und wird nicht gestartet (ausdrücklich gewählt per Dienst oder „Starten“ schon). |
-| Neustart-Regel | Je Container liest die Integration einmal die Neustart-Regel (`docker inspect`, neu nur bei neuer Container-ID). Nach einem Neustart der NAS – auch nach einem Stromausfall – startet Docker nur Container mit `always` oder `unless-stopped` von selbst. Bei `on-failure` (greift nur nach einem Absturz; beim Herunterfahren beenden sich die Container sauber) oder ganz ohne Regel bleiben sie aus. Solche Apps stehen oben in der Karte als Warnung, aufgeklappt mit den Containern und der Abhilfe: im Stack bei jedem Dienst `restart: unless-stopped` eintragen und „Update the stack“. Einmalige Aufgaben (sauber beendet, während die App läuft) zählen nicht. |
+| Neustart-Regel | Je Container liest die Integration einmal die Neustart-Regel (`docker inspect`, neu nur bei neuer Container-ID). Nach einem Neustart der NAS – auch nach einem Stromausfall – startet Docker nur Container mit `always` oder `unless-stopped` von selbst. Bei `on-failure` (greift nur nach einem Absturz; beim Herunterfahren beenden sich die Container sauber) oder ganz ohne Regel bleiben sie aus. Solche Apps stehen oben in der Karte als Warnung, mit den Containern und je App dem Knopf **Umstellen** (siehe unten). Einmalige Aufgaben (sauber beendet, während die App läuft) zählen nicht. |
+| Umstellen | **Umstellen** je App, **Alle umstellen** (ab zwei Apps) – in der Warnung oder im Bereich der App, immer mit Rückfrage – oder der Dienst `portainer_updates.neustart_regel`: Bei Stacks aus Portainer trägt die Integration in der Stack-Datei bei jedem Dienst `restart: unless-stopped` ein (eine vorhandene Regel wird ersetzt, eine fehlende ergänzt; `always` und `unless-stopped` bleiben) und stellt den Stack neu bereit wie „Update the stack“, ohne Images neu zu laden – die App startet dabei einmal kurz neu, mehrere Apps nacheinander. Die Datei wird Zeile für Zeile geändert, Kommentare und Reihenfolge bleiben; eine Gegenprüfung stellt sicher, dass sich sonst nichts ändert. Einzelne Container stellt sie direkt um (wie `docker update --restart`), die laufen weiter. Danach prüft sie bis zu 90 Sekunden, ob alles läuft und Docker die neue Regel meldet; das Ergebnis steht oben wie beim Starten. Nicht während eines Updates oder Starts. Nicht umgestellt werden Stacks aus einem Git-Repository, Stacks mit `deploy: restart_policy` (die ginge vor), Dateien mit unklarem Aufbau (Tabs, Kurzschreibweise …) und Stacks, die nicht Portainer verwaltet (z. B. Projekte aus dem Container Manager) – dort steht, warum. |
 | Kurze Aussetzer | Nicht erreichbar ist Portainer erst, wenn er zweimal in Folge nicht antwortet – eine einzelne Zeitüberschreitung (NAS gerade stark ausgelastet) zählt nicht. |
 | Last | Je Minute drei kleine Leseabfragen an Portainer (Umgebungen ohne Portainers Momentaufnahmen, Stacks, Container), dazu einmalig je neuem Container die Neustart-Regel. Die Datenbank von Home Assistant schreibt nur, wenn sich etwas ändert; die DSM wird nur gefragt, wenn Portainer nicht antwortet. |
 
@@ -170,7 +171,7 @@ Gerät **peBs Portainer-Updates** (Läuft alles?):
 - `sensor.pebs_portainer_updates_nicht_gestartet` – **Nicht gestartet**: Zahl der Apps, die nicht laufen (ohne
   „Darf gestoppt sein“; leer, solange Portainer nicht antwortet). Attribute: `nicht_laufend` (je App Grund, seit,
   nächster Versuch, Versuche, Link), `ausgenommen`, `ohne_neustart` (Apps, die nach einem Neustart der NAS nicht von
-  selbst starten, mit Containern und Regel), `anzahl_apps`, `laufen`, `portainer`, `start_laeuft`, `letzter_start`,
+  selbst starten, mit Containern und Regel; `nicht_umstellbar` nennt den Grund, falls „Umstellen“ nicht geht), `anzahl_apps`, `laufen`, `portainer`, `start_laeuft`, `letzter_start`,
   `selbst_starten`, `selbst_starten_minuten`.
 - `button.pebs_portainer_updates_gestoppte_starten` – **Gestoppte starten**.
 - `switch.pebs_portainer_updates_automatisch_starten` – **Automatisch starten** (selbst starten an/aus; bleibt nach
@@ -199,6 +200,9 @@ Dienste:
   Snapshot nicht ging (`true` = ohne Snapshot weiter, `false` = abbrechen).
 - **`portainer_updates.starten`** – ohne Angabe alles, was nicht läuft (wie der Knopf); mit `entity_id` (Update-Entität)
   oder `app_id` (z. B. `2_mealie`) nur diese App. `warten: true` kehrt erst zurück, wenn das Starten fertig ist.
+- **`portainer_updates.neustart_regel`** – stellt die Neustart-Regel auf `unless-stopped` um: ohne Angabe alle Apps aus
+  der Warnung (nacheinander), mit `entity_id` oder `app_id` nur diese App. `warten: true` kehrt erst zurück, wenn das
+  Umstellen fertig ist.
 
 ## Optionen
 

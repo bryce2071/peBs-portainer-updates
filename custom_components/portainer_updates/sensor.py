@@ -104,7 +104,15 @@ class NichtGestartet(ZustandEntitaet, SensorEntity):
             ],
             # starten nach einem Neustart der NAS nicht von selbst (Neustart-Regel nicht always/unless-stopped)
             "ohne_neustart": [
-                {"id": e["id"], "name": e["name"], "stack": e.get("stack"), "container": e["ohne_neustart"]}
+                {
+                    "id": e["id"],
+                    "name": e["name"],
+                    "art": e.get("art"),
+                    "stack": e.get("stack"),
+                    "container": [{"name": c["name"], "regel": c["regel"]} for c in e["ohne_neustart"]],
+                    # None: lässt sich von hier umstellen (Knopf in der Karte), sonst der Grund
+                    "nicht_umstellbar": logik.regel_umstellbar(e),
+                }
                 for e in sorted(ueberwacht, key=lambda e: str(e.get("name")).lower())
                 if e.get("ohne_neustart")
             ],

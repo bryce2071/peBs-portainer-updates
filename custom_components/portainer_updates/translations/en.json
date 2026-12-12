@@ -231,6 +231,24 @@
           "description": "Return only when starting has finished (up to about 2 minutes) – for scripts."
         }
       }
+    },
+    "neustart_regel": {
+      "name": "Change restart policy",
+      "description": "Changes the restart policy to “unless-stopped” so Docker starts the containers by itself after the NAS restarts (also after a power outage). For stacks managed by Portainer the integration adds “restart: unless-stopped” to every service in the stack file and redeploys the stack (like “Update the stack”, without pulling images) – the app restarts once briefly. For single containers it changes the policy on the container directly; it keeps running. Without a target: all apps from the warning in the card, one after another. Not while an update runs; runs in the background, the result is shown at the top of the card.",
+      "fields": {
+        "entity_id": {
+          "name": "App",
+          "description": "Update entity of the app – leave empty for all apps from the warning."
+        },
+        "app_id": {
+          "name": "App ID",
+          "description": "Instead of the entity: the app ID (e.g. 2_mealie) as used by the card."
+        },
+        "warten": {
+          "name": "Wait",
+          "description": "Return only when the change has finished (up to about 2 minutes per app) – for scripts."
+        }
+      }
     }
   }
 }

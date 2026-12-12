@@ -231,6 +231,24 @@
           "description": "Erst zurückkehren, wenn das Starten fertig ist (bis zu etwa 2 Minuten) – für Skripte."
         }
       }
+    },
+    "neustart_regel": {
+      "name": "Neustart-Regel umstellen",
+      "description": "Stellt die Neustart-Regel auf „unless-stopped“ um, damit Docker die Container nach einem Neustart der NAS (auch nach einem Stromausfall) von selbst startet. Bei Stacks aus Portainer trägt die Integration bei jedem Dienst „restart: unless-stopped“ in die Stack-Datei ein und stellt den Stack neu bereit (wie „Update the stack“, ohne Images neu zu laden) – die App startet dabei einmal kurz neu. Bei einzelnen Containern ändert sie die Regel direkt am Container, der läuft weiter. Ohne Angabe: alle Apps aus der Warnung in der Karte, eine nach der anderen. Nicht während eines Updates; läuft im Hintergrund, das Ergebnis steht oben in der Karte.",
+      "fields": {
+        "entity_id": {
+          "name": "App",
+          "description": "Update-Entität der App – leer lassen für alle aus der Warnung."
+        },
+        "app_id": {
+          "name": "App-ID",
+          "description": "Statt der Entität: die App-ID (z. B. 2_mealie), wie sie die Karte nutzt."
+        },
+        "warten": {
+          "name": "Warten",
+          "description": "Erst zurückkehren, wenn das Umstellen fertig ist (je App bis zu etwa 2 Minuten) – für Skripte."
+        }
+      }
     }
   }
 }

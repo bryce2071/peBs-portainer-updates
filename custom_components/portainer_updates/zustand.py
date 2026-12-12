@@ -19,6 +19,11 @@
 - Neustart-Regel: je Container einmal nachgeschlagen (docker inspect, neu nur bei neuer Container-ID). Ohne „always“
   oder „unless-stopped“ startet Docker den Container nach einem Neustart der NAS nicht von selbst – das steht als
   Warnung in der Karte.
+- Neustart-Regel umstellen (Dienst ``portainer_updates.neustart_regel``, Knopf in der Warnung): bei Stacks in der
+  Stack-Datei bei jedem Dienst ``restart: unless-stopped`` eintragen und den Stack neu bereitstellen (wie „Update the
+  stack“ – die App startet dabei kurz neu, Images werden nicht neu geladen); bei einzelnen Containern die Regel direkt
+  am Container ändern (der läuft weiter). Danach nachsehen, ob alles läuft und Docker die neue Regel meldet. Nicht
+  während eines Updates oder Starts; das Ergebnis steht wie beim Starten oben in der Karte.
 
 Ohne Home Assistant testbar: Portainer, DSM, Speicher, Uhr und Warten kommen von außen.
 """
@@ -66,6 +71,8 @@ _LOGGER = logging.getLogger(__name__)
 
 HAND = "hand"  # Knopf, Dienst oder Karte
 SELBST = "selbst"  # automatisch nach der Ausfallzeit
+STARTEN = "starten"  # Art des Laufs: Apps starten …
+REGEL = "regel"  # … oder die Neustart-Regel umstellen
 
 
 def _iso(wert: datetime | None) -> str | None:
@@ -121,7 +128,18 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
 
     @property
     def start_aktiv(self) -> bool:
+        """Läuft gerade ein Start oder eine Umstellung der Neustart-Regel?"""
         return self._aufgabe is not None and not self._aufgabe.done()
+
+    @property
+    def regel_laeuft(self) -> bool:
+        return self.start_aktiv and (self.start_laeuft or {}).get("aktion") == REGEL
+
+    def beschaeftigt(self) -> str:
+        """Text, wenn gerade schon etwas läuft."""
+        if self.regel_laeuft:
+            return "Gerade wird die Neustart-Regel umgestellt – bitte warten, bis das fertig ist."
+        return "Es wird gerade schon gestartet – bitte einen Moment warten."
 
     async def async_laden(self) -> None:
         if self._speicher is None:
@@ -417,7 +435,7 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
         Antwortet Portainer nicht, startet die Integration ihn über die DSM. False, wenn nichts zu starten war.
         """
         if self.start_aktiv:
-            raise HomeAssistantError("Es wird gerade schon gestartet – bitte einen Moment warten.")
+            raise HomeAssistantError(self.beschaeftigt())
         if self.kern._portainer_aktualisiert_sich:
             raise HomeAssistantError("Portainer wird gerade aktualisiert – danach läuft er von selbst wieder.")
         if self._status == "weg":
@@ -459,10 +477,17 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
         return True
 
     def _beginnen(
-        self, einheiten: list[dict[str, Any]], ausloeser: str, portainer: bool = False, melden: bool = True
+        self,
+        einheiten: list[dict[str, Any]],
+        ausloeser: str,
+        portainer: bool = False,
+        melden: bool = True,
+        aktion: str = STARTEN,
     ) -> None:
         jetzt = dt_util.utcnow()
-        if portainer:
+        if aktion == REGEL:
+            apps = [{"id": e["id"], "name": e["name"], "ok": None, "text": "wartet …"} for e in einheiten]
+        elif portainer:
             apps = [{"id": "portainer", "name": "Portainer", "ok": None, "text": "wird über die DSM gestartet …"}]
             if self._portainer_weg is not None:
                 self._portainer_weg["letzter_versuch"] = jetzt
@@ -480,6 +505,7 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
         lauf = {
             "start": jetzt.isoformat(),
             "ende": None,
+            "aktion": aktion,
             "ausloeser": ausloeser,
             "status": "laeuft",
             "meldung": "",
@@ -487,19 +513,23 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
         }
         self.start_laeuft = lauf
         self._aufgabe = self.hass.async_create_background_task(
-            self._ausfuehren(lauf, einheiten, portainer), "portainer_updates starten"
+            self._ausfuehren(lauf, einheiten, portainer),
+            "portainer_updates neustart_regel" if aktion == REGEL else "portainer_updates starten",
         )
         if melden:
             self._veroeffentlichen()
 
     async def _ausfuehren(self, lauf: dict[str, Any], einheiten: list[dict[str, Any]], portainer: bool) -> None:
+        regel = lauf.get("aktion") == REGEL
         try:
-            if portainer:
+            if regel:
+                await self._regel_umstellen(lauf, einheiten)
+            elif portainer:
                 await self._portainer_starten(lauf)
             else:
                 await self._einheiten_starten(lauf, einheiten)
         except Exception as err:  # noqa: BLE001 – das Ergebnis muss immer ankommen
-            _LOGGER.exception("Starten fehlgeschlagen")
+            _LOGGER.exception("Neustart-Regel umstellen fehlgeschlagen" if regel else "Starten fehlgeschlagen")
             for app in lauf["apps"]:
                 if app["ok"] is None:
                     app.update(ok=False, text=f"unerwarteter Fehler ({type(err).__name__}: {err})")
@@ -507,23 +537,27 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
             for app in lauf["apps"]:
                 if app["ok"] is None:
                     app.update(ok=False, text="abgebrochen")
-            lauf["status"], lauf["meldung"] = logik.start_meldung(lauf["apps"])
+            lauf["status"], lauf["meldung"] = (logik.regel_meldung if regel else logik.start_meldung)(lauf["apps"])
             lauf["ende"] = dt_util.utcnow().isoformat()
             self.start_laeuft = None
             self.letzter_start = lauf
             await self._speichern()
             (_LOGGER.info if lauf["status"] == "erfolgreich" else _LOGGER.warning)(
-                "Starten (%s): %s", "selbst" if lauf["ausloeser"] == SELBST else "von Hand", lauf["meldung"]
+                "%s (%s): %s",
+                "Neustart-Regel umstellen" if regel else "Starten",
+                "selbst" if lauf["ausloeser"] == SELBST else "von Hand",
+                lauf["meldung"],
             )
-            self.hass.bus.async_fire(
-                EREIGNIS_GESTARTET,
-                {
-                    "ausloeser": lauf["ausloeser"],
-                    "status": lauf["status"],
-                    "meldung": lauf["meldung"],
-                    "apps": [{"id": a["id"], "name": a["name"], "ok": a["ok"]} for a in lauf["apps"]],
-                },
-            )
+            if not regel:
+                self.hass.bus.async_fire(
+                    EREIGNIS_GESTARTET,
+                    {
+                        "ausloeser": lauf["ausloeser"],
+                        "status": lauf["status"],
+                        "meldung": lauf["meldung"],
+                        "apps": [{"id": a["id"], "name": a["name"], "ok": a["ok"]} for a in lauf["apps"]],
+                    },
+                )
             self._veroeffentlichen()
         if any(a.get("ok") for a in lauf["apps"]):
             await self.kern.async_request_refresh()  # Zustand der Apps in den Update-Entitäten nachziehen
@@ -650,6 +684,139 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
                 self._veroeffentlichen()
                 return
         app.update(ok=False, text="der Container ist gestartet, aber Portainer antwortet noch nicht")
+
+    # ---------- Neustart-Regel umstellen ----------
+
+    async def async_neustart_regel(self, app_id: str | None = None, warten: bool = False) -> bool:
+        """Neustart-Regel auf „unless-stopped“ umstellen – eine App oder alle aus der Warnung in der Karte.
+
+        False, wenn nichts umzustellen war. Fehler, die vorab feststehen, kommen als HomeAssistantError.
+        """
+        if self.start_aktiv:
+            raise HomeAssistantError(self.beschaeftigt())
+        if self.kern.installation_laeuft:
+            raise HomeAssistantError("Gerade läuft ein Update – bitte warten, bis es fertig ist.")
+        if self._status != "ok":
+            raise HomeAssistantError("Portainer antwortet gerade nicht – erst wenn er wieder da ist.")
+        if app_id is not None:
+            e = self._einheiten.get(app_id)
+            if e is None:
+                raise HomeAssistantError("Diese App gibt es in Portainer nicht (mehr).")
+            if not e.get("ohne_neustart"):
+                return False
+            grund = logik.regel_umstellbar(e)
+            if grund:
+                raise HomeAssistantError(f"{e['name']}: {grund}.")
+            kandidaten = [e]
+        else:
+            alle = [e for e in self._einheiten.values() if e.get("ohne_neustart") and e.get("ueberwacht")]
+            kandidaten = [e for e in alle if logik.regel_umstellbar(e) is None]
+            if alle and not kandidaten:
+                e = alle[0]
+                raise HomeAssistantError(f"{e['name']}: {logik.regel_umstellbar(e)}.")
+        if not kandidaten:
+            return False
+        self._beginnen(sorted(kandidaten, key=lambda e: str(e["name"]).lower()), HAND, aktion=REGEL)
+        if warten and self._aufgabe is not None:
+            await self._aufgabe
+        return True
+
+    async def _regel_umstellen(self, lauf: dict[str, Any], einheiten: list[dict[str, Any]]) -> None:
+        """Eine App nach der anderen – so startet nie mehr als eine gleichzeitig neu."""
+        for e in einheiten:
+            app = next(a for a in lauf["apps"] if a["id"] == e["id"])
+            try:
+                if e.get("art") == "stack":
+                    await self._regel_stack(app, e)
+                else:
+                    await self._regel_container(app, e)
+            except PortainerAnmeldungFehler:
+                for a in lauf["apps"]:
+                    if a["ok"] is None:
+                        a.update(ok=False, text="Portainer lehnt den Zugriffsschlüssel ab")
+                return
+            except PortainerFehler as err:
+                app.update(ok=False, text=f"Portainer meldet: {err} – bitte in Portainer nachsehen")
+            except ValueError as err:  # Stack-Datei: Aufbau nicht sicher erkannt
+                app.update(ok=False, text=str(err))
+            else:
+                await self._regel_pruefen(app, e)
+            self._veroeffentlichen()
+
+    async def _regel_stack(self, app: dict[str, Any], e: dict[str, Any]) -> None:
+        """Stack-Datei anpassen und neu bereitstellen – wie „Update the stack“ in Portainer, ohne Images neu zu laden."""
+        app["text"] = "Stack-Datei wird geprüft …"
+        self._veroeffentlichen()
+        stack_id, umgebung = e["stack_id"], e["umgebung_id"]
+        stack = await self.portainer.stack(stack_id)
+        if stack.get("GitConfig"):
+            raise ValueError(
+                "der Stack kommt aus einem Git-Repository – bitte dort bei jedem Dienst „restart: unless-stopped“ "
+                "eintragen"
+            )
+        if stack.get("Type") not in (2, None):
+            raise ValueError("das ist kein Compose-Stack – bitte in Portainer von Hand umstellen")
+        datei = await self.portainer.stack_datei(stack_id)
+        neu, dienste = logik.neustart_regel_setzen(datei)
+        app["text"] = "wird neu bereitgestellt – die App startet kurz neu …"
+        self._veroeffentlichen()
+        _LOGGER.info(
+            "Neustart-Regel von %s: %s → unless-stopped, Stack wird neu bereitgestellt",
+            e["name"],
+            ", ".join(dienste) if dienste else "Stack-Datei stimmt schon",
+        )
+        await self.portainer.stack_aktualisieren(stack_id, umgebung, neu, stack.get("Env") or [])
+        if (await self.portainer.stack(stack_id)).get("Status") == logik.STACK_INAKTIV:
+            await self.portainer.stack_starten(stack_id, umgebung)
+        for c in e.get("ohne_neustart") or []:
+            self._regeln.pop(c.get("cid") or "", None)  # falls Docker die Container behalten hat: neu nachschlagen
+
+    async def _regel_container(self, app: dict[str, Any], e: dict[str, Any]) -> None:
+        """Einzelner Container: die Regel direkt ändern (docker update) – er läuft dabei weiter."""
+        app["text"] = "wird umgestellt …"
+        self._veroeffentlichen()
+        for c in e.get("ohne_neustart") or []:
+            if not c.get("cid"):
+                raise ValueError(f"den Container {c.get('name')} finde ich nicht mehr")
+            await self.portainer.container_regel_setzen(e["umgebung_id"], c["cid"], logik.NEUSTART_ZIEL)
+            self._regeln.pop(c["cid"], None)
+
+    async def _regel_pruefen(self, app: dict[str, Any], e: dict[str, Any]) -> None:
+        """Nachsehen, ob die App läuft und Docker die neue Regel meldet – bis zu 90 Sekunden."""
+        app["text"] = "prüfe, ob alles läuft …"
+        self._veroeffentlichen()
+        runden = max(1, math.ceil(self.start_pruefen_s / self.start_takt_s))
+        mindestens = max(1, math.ceil(self.start_mindestens_s / self.start_takt_s))
+        neu: dict[str, Any] | None = None
+        geantwortet = False
+        for runde in range(1, runden + 1):
+            await self.schlafen(self.start_takt_s)
+            status, frisch, text = await self._abfragen()
+            self._uebernehmen(status, frisch, text, dt_util.utcnow())
+            if status != "ok" or frisch is None:
+                continue
+            geantwortet = True
+            neu = frisch.get(e["id"])
+            if neu is None or neu.get("regel_offen"):
+                continue
+            if neu["zustand"] == "laeuft" and not neu.get("ohne_neustart"):
+                break
+            if runde >= mindestens and (neu["zustand"] == "laeuft" or not self._startet_noch(neu)):
+                break
+        if neu is None:
+            app.update(
+                ok=False,
+                text="in Portainer danach nicht mehr zu finden" if geantwortet else "Portainer hat danach nicht mehr geantwortet",
+            )
+        elif neu.get("regel_offen"):
+            app.update(ok=False, text="umgestellt – die neue Neustart-Regel ließ sich aber nicht nachlesen")
+        elif neu.get("ohne_neustart"):
+            liste = ", ".join(f"{c['name']} ({c['regel']})" for c in neu["ohne_neustart"])
+            app.update(ok=False, text=f"Docker meldet noch {liste} – bitte in Portainer nachsehen")
+        elif neu["zustand"] != "laeuft":
+            app.update(ok=False, text=f"Neustart-Regel umgestellt, aber {neu.get('grund') or 'die App läuft nicht'}")
+        else:
+            app.update(ok=True, text="startet jetzt auch nach einem Neustart der NAS von selbst")
 
     async def async_beenden(self) -> None:
         """Beim Entladen: einen laufenden Start abbrechen (die Container laufen trotzdem an)."""

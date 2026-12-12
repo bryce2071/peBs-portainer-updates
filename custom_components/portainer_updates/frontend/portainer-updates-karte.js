@@ -41,7 +41,7 @@
   const EDITOR_TAG = "portainer-updates-karte-editor";
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.12.0";
+  const VERSION = "1.13.0";
   const HERKUNFT = "peBs Portainer-Updates";
   if (customElements.get(TAG)) return;
 
@@ -51,6 +51,7 @@
   const DIENST_INSTALLIEREN = ["portainer_updates", "installieren"];
   const DIENST_ANTWORTEN = ["portainer_updates", "antworten"];
   const DIENST_STARTEN = ["portainer_updates", "starten"];
+  const DIENST_NEUSTART_REGEL = ["portainer_updates", "neustart_regel"];
   const SCHRITT_ICONS = {
     offen: "mdi:circle-outline",
     laeuft: "mdi:loading",
@@ -282,14 +283,23 @@
     .speichert { color: var(--primary-color); animation: blinken 1.2s ease-in-out infinite; }
     .hinweis.aus ha-icon { color: ${FARBEN.gestoppt}; }
     .aus-block { display: flex; flex-direction: column; gap: 6px; }
-    details.neustart { border: 1px solid var(--warning-color, #ff9800); border-radius: 10px; padding: 6px 10px; }
-    details.neustart > summary { cursor: pointer; list-style: none; display: flex; gap: 8px; align-items: flex-start; }
-    details.neustart > summary::-webkit-details-marker { display: none; }
-    details.neustart > summary > ha-icon { --mdc-icon-size: 20px; color: var(--warning-color, #ff9800); flex: none; }
-    details.neustart > summary .pfeil { margin-left: auto; transition: transform .2s; color: var(--secondary-text-color); }
-    details.neustart[open] > summary .pfeil { transform: rotate(180deg); }
-    details.neustart .neustart-text { padding: 6px 0 2px 28px; font-size: 0.92em; line-height: 1.45; }
-    details.neustart .neustart-text ul { margin: 0 0 6px; padding-left: 18px; }
+    .neustart { border: 1px solid var(--warning-color, #ff9800); border-radius: 10px; padding: 8px 10px; display: flex;
+      flex-direction: column; gap: 8px; }
+    .neustart-kopf { display: flex; gap: 8px; align-items: flex-start; }
+    .neustart-kopf > ha-icon { --mdc-icon-size: 20px; color: var(--warning-color, #ff9800); flex: none; }
+    .neustart-liste { margin: 0; padding: 0 0 0 28px; list-style: none; display: flex; flex-direction: column; gap: 6px;
+      font-size: 0.92em; }
+    .neustart-app { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; justify-content: space-between; }
+    .neustart-app > span { overflow-wrap: anywhere; }
+    .neustart-liste .neben { color: var(--secondary-text-color); font-size: 0.95em; }
+    .neustart > .knoepfe, .neustart > .bestaetigen, .neustart > .fehlertext { margin-left: 28px; }
+    details.neustart-warum > summary { cursor: pointer; list-style: none; display: flex; gap: 8px; align-items: center;
+      color: var(--secondary-text-color); font-size: 0.92em; }
+    details.neustart-warum > summary::-webkit-details-marker { display: none; }
+    details.neustart-warum > summary > ha-icon { --mdc-icon-size: 18px; flex: none; }
+    details.neustart-warum > summary .pfeil { margin-left: auto; transition: transform .2s; }
+    details.neustart-warum[open] > summary .pfeil { transform: rotate(180deg); }
+    details.neustart-warum .neustart-text { padding: 6px 0 2px 26px; font-size: 0.92em; line-height: 1.5; }
     .hinweis.neustart-hinweis ha-icon { color: var(--warning-color, #ff9800); }
     @media (prefers-reduced-motion: reduce) {
       .start-ergebnis.laeuft > ha-icon, .knopf.dreht ha-icon { animation: none; }
@@ -1812,10 +1822,11 @@
         "<b>Selbst starten:</b> Läuft eine App eine Weile nicht (Standard 15 Minuten, einstellbar: Optionen der Integration → „Wie oft nachsehen und selbst starten“, 0 = nie), startet die Integration sie selbst – höchstens 3-mal je Ausfall, danach wartet sie auf dich. Nicht während eines Updates und nicht bei Stacks, die in Portainer gestoppt wurden – die hat jemand bewusst angehalten.",
         "<b>Ergebnis:</b> Über allem steht, ob das letzte Starten geklappt hat – grün mit ✓ oder rot mit dem Grund, dazu ob es von Hand oder selbst war. Der Hinweis bleibt 24 Stunden oder bis du ihn mit ✕ wegklickst.",
         "<b>Portainer antwortet nicht:</b> Mit dem Zugang zur DSM (Optionen → „Snapshot vor Updates“) startet die Integration den Portainer-Container über den Container Manager – selbst nach der Ausfallzeit oder mit dem Knopf. Lehnt die DSM die Anmeldung ab, versucht sie es nicht selbst wieder (sonst sperrt die DSM Home Assistant aus).",
-        "<b>Neustart-Regel:</b> Je Container liest die Integration einmal nach, ob Docker ihn nach einem Neustart der NAS (auch nach einem Stromausfall) von selbst startet. Das tut Docker nur bei <code>always</code> oder <code>unless-stopped</code> – nicht bei <code>on-failure</code> (greift nur nach einem Absturz) und nicht ohne Regel. Solche Apps stehen oben als Warnung; aufgeklappt steht, welche Container es sind und wie du es behebst: im Stack bei jedem Dienst <code>restart: unless-stopped</code> eintragen und „Update the stack“.",
+        "<b>Neustart-Regel:</b> Je Container liest die Integration einmal nach, ob Docker ihn nach einem Neustart der NAS (auch nach einem Stromausfall) von selbst startet. Das tut Docker nur bei <code>always</code> oder <code>unless-stopped</code> – nicht bei <code>on-failure</code> (greift nur nach einem Absturz) und nicht ohne Regel. Solche Apps stehen oben als Warnung – mit den betroffenen Containern.",
+        "<b>Umstellen</b> (je App) bzw. <b>Alle umstellen</b> in dieser Warnung oder im Bereich der App: Nach einer Rückfrage trägt die Integration bei Stacks in der Stack-Datei bei jedem Dienst <code>restart: unless-stopped</code> ein und stellt den Stack neu bereit wie „Update the stack“ (ohne Images neu zu laden) – die App startet dabei einmal kurz neu, mehrere Apps nacheinander. Einzelne Container stellt sie direkt um, die laufen weiter. Danach prüft sie, ob alles läuft und Docker die neue Regel meldet; das Ergebnis steht oben wie beim Starten. Nicht während eines Updates. Stacks aus einem Git-Repository, mit <code>deploy: restart_policy</code> oder mit unklarem Aufbau stellt sie nicht um – dann steht dort, warum (die Datei bleibt dann unverändert).",
         "<b>Kurze Aussetzer:</b> Antwortet Portainer einmal nicht (die NAS ist manchmal stark ausgelastet), meldet die Karte das erst, wenn es auch bei der nächsten Prüfung so ist.",
         "<b>Bewusst gestoppt lassen:</b> Optionen der Integration → „App anpassen“ → „Darf gestoppt sein“ – die App zählt dann nicht mit und wird nicht gestartet. Ganz abschalten lässt sich das selbst Starten mit <b>Automatisch starten</b> hier oben.",
-        "Für eigene Automationen: am Gerät „peBs Portainer-Updates“ gibt es <b>Portainer erreichbar</b>, <b>Nicht gestartet</b> (Zahl), den Knopf <b>Gestoppte starten</b> und den Schalter <b>Automatisch starten</b>; nach jedem Start kommt das Ereignis <code>portainer_updates_gestartet</code>.",
+        "Für eigene Automationen: am Gerät „peBs Portainer-Updates“ gibt es <b>Portainer erreichbar</b>, <b>Nicht gestartet</b> (Zahl), den Knopf <b>Gestoppte starten</b> und den Schalter <b>Automatisch starten</b>; nach jedem Start kommt das Ereignis <code>portainer_updates_gestartet</code>. Die Dienste heißen <code>portainer_updates.starten</code> und <code>portainer_updates.neustart_regel</code>.",
       ]);
     }
 
@@ -2038,6 +2049,11 @@
         if (a.start_laeuft) this._startKlick.gesehen = true;
         else if (this._startKlick.gesehen || Date.now() - this._startKlick.beginn > 15000) this._startKlick = null;
       }
+      // dasselbe für „Umstellen“ (Neustart-Regel)
+      if (this._regelKlick) {
+        if (a.start_laeuft && a.start_laeuft.aktion === "regel") this._regelKlick.gesehen = true;
+        else if (this._regelKlick.gesehen || Date.now() - this._regelKlick.beginn > 15000) this._regelKlick = null;
+      }
       const sig = JSON.stringify([
         a.portainer_erreichbar,
         a.portainer_status,
@@ -2055,6 +2071,9 @@
         this._startKlick && this._startKlick.ziel,
         this._startFehler || "",
         !!this._speichert,
+        this._regelKlick && this._regelKlick.ziel,
+        this._regelFrage,
+        this._regelFehler || "",
       ]);
       b.hidden = false;
       if (b._sig === sig) return;
@@ -2084,41 +2103,146 @@
       b.replaceChildren(...teile);
     }
 
-    // Warnung: diese Apps startet Docker nach einem Neustart der NAS nicht von selbst – aufklappbar, mit Abhilfe
+    // Warnung: diese Apps startet Docker nach einem Neustart der NAS nicht von selbst – je App „Umstellen“ (mit
+    // Rückfrage), darunter eingeklappt: warum, und was beim Umstellen passiert
     _neustartWarnung(liste) {
-      const details = el(
-        "details",
-        { class: "neustart", open: this._neustartOffen ? true : null },
+      const box = el(
+        "div",
+        { class: "neustart" },
         el(
-          "summary",
-          {},
-          el("ha-icon", { icon: "mdi:alert-outline" }),
-          el("span", { text: `Nach einem Neustart der NAS starten nicht von selbst: ${namenListe(liste.map((e) => e.name))}` }),
-          el("ha-icon", { class: "pfeil", icon: "mdi:chevron-down" })
+          "div",
+          { class: "neustart-kopf" },
+          el("ha-icon", { icon: "mdi:restart-alert" }),
+          el("span", { text: `Nach einem Neustart der NAS starten nicht von selbst: ${namenListe(liste.map((e) => e.name))}` })
         )
       );
-      details.addEventListener("toggle", () => {
-        this._neustartOffen = details.open;
-      });
-      const ul = el("ul");
+      const ul = el("ul", { class: "neustart-liste" });
       for (const e of liste) {
         const container = (e.container || []).map((c) => `${c.name} (${regelText(c.regel)})`).join(", ");
-        ul.append(el("li", {}, el("b", { text: e.name }), e.stack ? ` – Stack ${e.stack}: ` : ": ", container));
+        const zeile = el("div", { class: "neustart-app" }, el("span", {}, el("b", { text: e.name }), e.stack ? ` – Stack ${e.stack}: ` : ": ", container));
+        const li = el("li", {}, zeile);
+        if (e.nicht_umstellbar) li.append(el("div", { class: "neben", text: `Von hier nicht umstellbar: ${e.nicht_umstellbar}.` }));
+        else zeile.append(this._regelKnopf(e.id, "Umstellen", "mini", "oben"));
+        ul.append(li);
       }
+      box.append(ul);
+      if (liste.filter((e) => !e.nicht_umstellbar).length > 1) {
+        box.append(el("div", { class: "knoepfe" }, this._regelKnopf("alle", "Alle umstellen", "klein", "oben")));
+      }
+      if (this._regelFrage && this._regelFrage.ort === "oben") box.append(this._regelRueckfrage(liste));
+      if (this._regelFehler) box.append(el("div", { class: "fehlertext", text: this._regelFehler }));
+      const warum = el(
+        "details",
+        { class: "neustart-warum", open: this._neustartOffen ? true : null },
+        el("summary", {}, el("ha-icon", { icon: "mdi:help-circle-outline" }), el("span", { text: "Warum, und was passiert beim Umstellen?" }), el("ha-icon", { class: "pfeil", icon: "mdi:chevron-down" }))
+      );
+      warum.addEventListener("toggle", () => {
+        this._neustartOffen = warum.open;
+      });
       const stacks = liste.map((e) => e.stack).filter(Boolean);
-      details.append(
+      warum.append(
         el(
           "div",
           { class: "neustart-text" },
-          ul,
-          "Ihre Neustart-Regel ist nicht „always“ oder „unless-stopped“. Beim Herunterfahren beenden sich die Container sauber – „on-failure“ greift aber nur nach einem Absturz, also bleiben sie danach aus (z. B. nach einem Stromausfall). ",
-          el("b", { text: "Abhilfe: " }),
+          "Ihre Neustart-Regel ist nicht „always“ oder „unless-stopped“. Beim Herunterfahren beenden sich die Container sauber – „on-failure“ greift aber nur nach einem Absturz, also bleiben sie danach aus (z. B. nach einem Stromausfall). Bis das behoben ist, startet „Automatisch starten“ sie nach der Ausfallzeit selbst.",
+          el("br"),
+          el("b", { text: "Umstellen: " }),
+          "Bei Stacks trägt die Integration in der Stack-Datei bei jedem Dienst ",
+          el("code", { text: "restart: unless-stopped" }),
+          " ein (statt „on-failure“ bzw. zusätzlich, wo nichts steht – sonst ändert sie nichts) und stellt den Stack neu bereit wie „Update the stack“, ohne Images neu zu laden. Die App startet dabei einmal kurz neu; bei mehreren Apps eine nach der anderen. Einzelne Container stellt sie direkt um – die laufen einfach weiter. Danach prüft sie, ob alles läuft und Docker die neue Regel meldet; das Ergebnis steht oben. Stacks aus einem Git-Repository oder mit „deploy: restart_policy“ stellt sie nicht um.",
+          el("br"),
+          el("b", { text: "Von Hand: " }),
           `In Portainer → Stacks → ${stacks.length ? namenListe(stacks) : "der Stack"} → Editor bei jedem Dienst `,
           el("code", { text: "restart: unless-stopped" }),
-          " eintragen (statt „on-failure“ bzw. zusätzlich, wo nichts steht) und „Update the stack“ drücken. Die App startet dabei einmal kurz neu. Bis dahin startet „Automatisch starten“ sie nach der Ausfallzeit selbst."
+          " eintragen und „Update the stack“ drücken."
         )
       );
-      return details;
+      box.append(warum);
+      return box;
+    }
+
+    // „Umstellen“-Knopf (Neustart-Regel): erst Rückfrage, dann Dienst – dreht, solange umgestellt wird
+    _regelKnopf(ziel, text, groesse = "", ort = "oben") {
+      const z = this._zustand();
+      const lauf = z && z.a.start_laeuft;
+      const regelLauf = !!(lauf && lauf.aktion === "regel");
+      const klick = this._regelKlick;
+      const dreht = regelLauf
+        ? ziel === "alle" || (lauf.apps || []).some((x) => x.id === ziel && x.ok === null)
+        : !!(klick && klick.ziel === ziel);
+      const klasse = ["knopf", groesse, dreht ? "dreht" : ""].filter(Boolean).join(" ");
+      return el(
+        "button",
+        {
+          class: klasse,
+          disabled: !!(lauf || klick),
+          title: lauf && !regelLauf ? "Gerade wird gestartet – danach" : null,
+          onclick: () => {
+            this._regelFrage = { ziel, ort };
+            this._regelFehler = "";
+            this._aktualisieren();
+          },
+        },
+        el("ha-icon", { icon: dreht ? "mdi:loading" : "mdi:restart" }),
+        dreht ? "Wird umgestellt …" : text
+      );
+    }
+
+    // Rückfrage vor dem Umstellen: was passiert, wer startet kurz neu
+    _regelRueckfrage(liste) {
+      const ziel = this._regelFrage.ziel;
+      const betroffen = liste.filter((e) => !e.nicht_umstellbar && (ziel === "alle" || e.id === ziel));
+      if (!betroffen.length) return "";
+      const stacks = betroffen.filter((e) => e.art === "stack");
+      const einzeln = betroffen.filter((e) => e.art !== "stack");
+      const saetze = [];
+      if (stacks.length) {
+        saetze.push(
+          `${namenListe(stacks.map((e) => e.name))}: in der Stack-Datei bei jedem Dienst „restart: unless-stopped“ eintragen und neu bereitstellen – ${stacks.length === 1 ? "die App startet" : "jede App startet"} dabei einmal kurz neu${stacks.length > 1 ? " (eine nach der anderen)" : ""}.`
+        );
+      }
+      if (einzeln.length) saetze.push(`${namenListe(einzeln.map((e) => e.name))}: Regel direkt am Container ändern – läuft einfach weiter.`);
+      return el(
+        "div",
+        { class: "bestaetigen" },
+        el("div", { text: `${saetze.join(" ")} Jetzt umstellen?` }),
+        el(
+          "div",
+          { class: "knoepfe" },
+          el("button", { class: "knopf haupt klein", onclick: () => this._regelUmstellen(ziel) }, el("ha-icon", { icon: "mdi:restart" }), "Ja, umstellen"),
+          el(
+            "button",
+            {
+              class: "knopf klein",
+              onclick: () => {
+                this._regelFrage = null;
+                this._aktualisieren();
+              },
+            },
+            "Abbrechen"
+          )
+        )
+      );
+    }
+
+    async _regelUmstellen(ziel) {
+      if (this._regelKlick || !this._hass) return;
+      this._regelFrage = null;
+      this._regelKlick = { ziel, beginn: Date.now(), gesehen: false };
+      this._regelFehler = "";
+      this._aktualisieren();
+      try {
+        await this._hass.callService(DIENST_NEUSTART_REGEL[0], DIENST_NEUSTART_REGEL[1], ziel === "alle" ? {} : { app_id: ziel });
+      } catch (err) {
+        this._regelKlick = null;
+        this._regelFehler = String((err && err.message) || err);
+        this._melden(`Neustart-Regel: ${this._regelFehler}`);
+      }
+      setTimeout(() => {
+        if (this._regelKlick && !this._regelKlick.gesehen) this._regelKlick = null;
+        this._aktualisieren();
+      }, 2500);
+      this._aktualisieren();
     }
 
     // Laufender Start (dreht) bzw. Ergebnis des letzten: grün ✓, orange teilweise, rot mit Grund – wegklickbar
@@ -2132,9 +2256,14 @@
             : "schlecht";
       const icon = { laeuft: "mdi:loading", gut: "mdi:check-circle", teil: "mdi:alert-circle", schlecht: "mdi:close-circle" }[art];
       const apps = lauf.apps || [];
+      const regel = lauf.aktion === "regel";
       const kopf = laeuft
-        ? `Starte ${namenListe(apps.map((x) => x.name))} …`
-        : { gut: "Gestartet", teil: "Teilweise gestartet", schlecht: "Starten hat nicht geklappt" }[art];
+        ? regel
+          ? `Stelle die Neustart-Regel um: ${namenListe(apps.map((x) => x.name))} …`
+          : `Starte ${namenListe(apps.map((x) => x.name))} …`
+        : regel
+          ? { gut: "Neustart-Regel umgestellt", teil: "Teilweise umgestellt", schlecht: "Umstellen hat nicht geklappt" }[art]
+          : { gut: "Gestartet", teil: "Teilweise gestartet", schlecht: "Starten hat nicht geklappt" }[art];
       const wer = lauf.ausloeser === "selbst" ? "selbst" : "von Hand";
       const wie = laeuft ? `${wer}, seit ${wann(lauf.start)}` : `${wer} um ${wann(lauf.ende || lauf.start)}`;
       const text = el("div", { class: "text" }, el("b", { text: kopf }), laeuft ? "" : ` – ${lauf.meldung || ""}`, el("span", { class: "neben", text: ` · ${wie}` }));
@@ -2228,7 +2357,9 @@
       const lauf = z && z.a.start_laeuft;
       const klick = this._startKlick;
       const alles = ziel === "alle" || ziel === "portainer";
-      const dreht = lauf ? alles || (lauf.apps || []).some((x) => x.id === ziel) : !!(klick && klick.ziel === ziel);
+      const dreht = lauf
+        ? lauf.aktion !== "regel" && (alles || (lauf.apps || []).some((x) => x.id === ziel))
+        : !!(klick && klick.ziel === ziel);
       const klasse = ["knopf", groesse, alles ? "haupt" : "", dreht ? "dreht" : ""].filter(Boolean).join(" ");
       return el(
         "button",
@@ -2404,8 +2535,10 @@
         this._zustandAktuell(),
         this._einheit(rest.app_id),
         this._ohneNeustart(rest.app_id),
-        z && z.a.start_laeuft ? (z.a.start_laeuft.apps || []).map((x) => x.id) : null,
+        z && z.a.start_laeuft ? [z.a.start_laeuft.aktion, (z.a.start_laeuft.apps || []).map((x) => [x.id, x.ok])] : null,
         this._startKlick ? this._startKlick.ziel : null,
+        this._regelKlick ? this._regelKlick.ziel : null,
+        this._regelFrage && this._regelFrage.ziel === rest.app_id ? this._regelFrage.ort : null,
       ];
       const inhaltSig = JSON.stringify([st.state, rest, laufZeigen && lauf.status, rueckfrage ? rueckfrage.stand : 0, zustandSig]);
       if (!b.inhalt || inhaltSig !== b.inhaltSig) {
@@ -2620,20 +2753,18 @@
       const neustart = this._ohneNeustart(a.app_id);
       if (neustart) {
         const container = (neustart.container || []).map((c) => `${c.name} (${regelText(c.regel)})`).join(", ");
-        karte.append(
-          el(
-            "div",
-            { class: "hinweis neustart-hinweis" },
-            el("ha-icon", { icon: "mdi:restart-alert" }),
-            el(
-              "span",
-              {},
-              `Startet nach einem Neustart der NAS nicht von selbst – Neustart-Regel: ${container}. Abhilfe: im Stack bei jedem Dienst `,
-              el("code", { text: "restart: unless-stopped" }),
-              " eintragen und „Update the stack“."
-            )
-          )
-        );
+        const text = el("span", {}, `Startet nach einem Neustart der NAS nicht von selbst – Neustart-Regel: ${container}. `);
+        if (neustart.nicht_umstellbar) {
+          text.append(`Von hier nicht umstellbar: ${neustart.nicht_umstellbar}. Abhilfe: bei jedem Dienst `, el("code", { text: "restart: unless-stopped" }), " eintragen.");
+        } else {
+          text.append("„Umstellen“ trägt bei jedem Dienst ", el("code", { text: "restart: unless-stopped" }), " ein (mit Rückfrage).");
+        }
+        const hinweis = el("div", { class: "hinweis neustart-hinweis" }, el("ha-icon", { icon: "mdi:restart-alert" }), text);
+        karte.append(hinweis);
+        if (!neustart.nicht_umstellbar) {
+          karte.append(el("div", { class: "knoepfe" }, this._regelKnopf(a.app_id, "Umstellen", "klein", "app")));
+          if (this._regelFrage && this._regelFrage.ort === "app" && this._regelFrage.ziel === a.app_id) karte.append(this._regelRueckfrage([neustart]));
+        }
       }
       if (uebersprungen) {
         karte.append(

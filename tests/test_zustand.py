@@ -634,8 +634,11 @@ async def test_neustart_regel() -> None:
     eintrag.runtime_data = kern
     await z.async_refresh()
     einheiten = z.data["einheiten"]
-    assert einheiten["2_mealie"]["ohne_neustart"] == [{"name": "mealie", "regel": "on-failure"}]
-    assert einheiten["2_paperlessngx"]["ohne_neustart"] == [{"name": "paperlessngx-db-1", "regel": "no"}]
+    assert einheiten["2_mealie"]["ohne_neustart"] == [{"name": "mealie", "regel": "on-failure", "cid": "id-mealie"}]
+    assert einheiten["2_paperlessngx"]["ohne_neustart"] == [
+        {"name": "paperlessngx-db-1", "regel": "no", "cid": "id-paperlessngx-db-1"}
+    ]
+    assert all(e["regel_offen"] == 0 for e in einheiten.values())
     assert einheiten["2_portainer"]["ohne_neustart"] == [] and einheiten["2_eigenbau"]["ohne_neustart"] == []
     assert len(gefragt) == len(nas.container)
 
@@ -660,8 +663,10 @@ async def test_neustart_regel() -> None:
         {
             "id": "2_paperlessngx",
             "name": "Paperless-ngx",
+            "art": "stack",
             "stack": "paperlessngx",
             "container": [{"name": "paperlessngx-db-1", "regel": "no"}],
+            "nicht_umstellbar": None,
         }
     ]
 
