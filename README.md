@@ -97,6 +97,9 @@ Abgleich der Versionen.
 | Ergebnis | Oben in der Karte: „Gestartet – Mealie läuft wieder.“ (grün), „Teilweise gestartet“ (orange) oder „Starten hat nicht geklappt“ (rot) mit Grund, dazu ob von Hand oder selbst. Bleibt 24 Stunden oder bis du es wegklickst. Nach jedem Start kommt das Ereignis `portainer_updates_gestartet` (`ausloeser`, `status`, `meldung`, `apps`). |
 | Portainer antwortet nicht | Mit dem Zugang zur DSM (Optionen → Snapshot vor Updates) startet die Integration den Portainer-Container über den Container Manager (`SYNO.Docker.Container`) – selbst nach der Ausfallzeit oder mit dem Knopf. Läuft der Container laut DSM, antwortet aber nicht, sagt sie das (dann hilft nur Neustarten in der DSM). Lehnt die DSM die Anmeldung ab, versucht sie es nicht selbst wieder, bis du dich in den Optionen neu anmeldest – sonst sperrt die DSM die Adresse von Home Assistant. Ohne Zugang zur DSM meldet sie nur, dass Portainer nicht antwortet. |
 | Bewusst gestoppt | Optionen → App anpassen → **Darf gestoppt sein**: die App zählt nicht mit und wird nicht gestartet (ausdrücklich gewählt per Dienst oder „Starten“ schon). |
+| Neustart-Regel | Je Container liest die Integration einmal die Neustart-Regel (`docker inspect`, neu nur bei neuer Container-ID). Nach einem Neustart der NAS – auch nach einem Stromausfall – startet Docker nur Container mit `always` oder `unless-stopped` von selbst. Bei `on-failure` (greift nur nach einem Absturz; beim Herunterfahren beenden sich die Container sauber) oder ganz ohne Regel bleiben sie aus. Solche Apps stehen oben in der Karte als Warnung, aufgeklappt mit den Containern und der Abhilfe: im Stack bei jedem Dienst `restart: unless-stopped` eintragen und „Update the stack“. Einmalige Aufgaben (sauber beendet, während die App läuft) zählen nicht. |
+| Kurze Aussetzer | Nicht erreichbar ist Portainer erst, wenn er zweimal in Folge nicht antwortet – eine einzelne Zeitüberschreitung (NAS gerade stark ausgelastet) zählt nicht. |
+| Last | Je Minute drei kleine Leseabfragen an Portainer (Umgebungen ohne Portainers Momentaufnahmen, Stacks, Container), dazu einmalig je neuem Container die Neustart-Regel. Die Datenbank von Home Assistant schreibt nur, wenn sich etwas ändert; die DSM wird nur gefragt, wenn Portainer nicht antwortet. |
 
 Antwortet Portainer beim Start von Home Assistant nicht, lädt die Integration trotzdem: „Läuft alles?“ meldet das,
 und die Apps erscheinen, sobald Portainer wieder antwortet.
@@ -166,8 +169,9 @@ Gerät **peBs Portainer-Updates** (Läuft alles?):
   antwortet; Attribute `nicht_erreichbar_seit`, `fehler`).
 - `sensor.pebs_portainer_updates_nicht_gestartet` – **Nicht gestartet**: Zahl der Apps, die nicht laufen (ohne
   „Darf gestoppt sein“; leer, solange Portainer nicht antwortet). Attribute: `nicht_laufend` (je App Grund, seit,
-  nächster Versuch, Versuche, Link), `ausgenommen`, `anzahl_apps`, `laufen`, `portainer`, `start_laeuft`,
-  `letzter_start`, `selbst_starten`, `selbst_starten_minuten`.
+  nächster Versuch, Versuche, Link), `ausgenommen`, `ohne_neustart` (Apps, die nach einem Neustart der NAS nicht von
+  selbst starten, mit Containern und Regel), `anzahl_apps`, `laufen`, `portainer`, `start_laeuft`, `letzter_start`,
+  `selbst_starten`, `selbst_starten_minuten`.
 - `button.pebs_portainer_updates_gestoppte_starten` – **Gestoppte starten**.
 - `switch.pebs_portainer_updates_automatisch_starten` – **Automatisch starten** (selbst starten an/aus; bleibt nach
   einem Neustart erhalten).

@@ -21,7 +21,7 @@ from .zustand import ZustandEntitaet, ZustandKern
 # groß und nur für die Karte – nicht in der Datenbank speichern. Bewusst ohne Prüfzeit: die Attribute ändern sich nur,
 # wenn sich etwas tut – sonst schriebe die Datenbank jede Minute einen neuen Zustand.
 _NICHT_SPEICHERN = frozenset(
-    {"nicht_laufend", "ausgenommen", "start_laeuft", "letzter_start", "portainer", "schalter", "knopf"}
+    {"nicht_laufend", "ausgenommen", "ohne_neustart", "start_laeuft", "letzter_start", "portainer", "schalter", "knopf"}
 )
 
 
@@ -38,7 +38,8 @@ def _einheit_kurz(e: dict[str, Any], basis_url: str) -> dict[str, Any]:
         "stack": e.get("stack"),
         "zustand": e["zustand"],
         "grund": e.get("grund"),
-        "aus": e.get("aus") or [],
+        # ohne Docker-Status („Exited (0) 2 hours ago“): der ändert sich mit der Zeit und schriebe ständig neu
+        "aus": [{"name": c.get("name"), "text": c.get("text")} for c in e.get("aus") or []],
         "startbar": e.get("startbar"),
         "seit": e.get("seit"),
         "versuche": e.get("versuche"),
@@ -100,6 +101,12 @@ class NichtGestartet(ZustandEntitaet, SensorEntity):
             "nicht_laufend": [_einheit_kurz(e, url) for e in nicht],
             "ausgenommen": [
                 {"id": e["id"], "name": e["name"], "zustand": e["zustand"], "grund": e.get("grund")} for e in ausgenommen
+            ],
+            # starten nach einem Neustart der NAS nicht von selbst (Neustart-Regel nicht always/unless-stopped)
+            "ohne_neustart": [
+                {"id": e["id"], "name": e["name"], "stack": e.get("stack"), "container": e["ohne_neustart"]}
+                for e in sorted(ueberwacht, key=lambda e: str(e.get("name")).lower())
+                if e.get("ohne_neustart")
             ],
             "selbst_starten": z.automatik,
             "selbst_starten_minuten": z.minuten,

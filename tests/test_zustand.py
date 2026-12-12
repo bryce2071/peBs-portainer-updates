@@ -433,11 +433,14 @@ async def test_portainer_weg_start_ueber_dsm() -> None:
     UHR.vor(minutes=1)
     weg = UHR.jetzt
     await z.async_refresh()
+    assert z.data["erreichbar"] is True  # eine einzelne Zeitüberschreitung zählt noch nicht
+    UHR.vor(minutes=1)
+    await z.async_refresh()
     assert z.data["erreichbar"] is False and z.data["nicht_gestartet"] is None
     info = z.portainer_info()
     assert info["seit"] == weg.isoformat() and info["naechster_versuch"] == (weg + timedelta(minutes=15)).isoformat()
     assert info["dsm_bereit"] and info["container"] == "portainer"
-    UHR.vor(minutes=15)
+    UHR.vor(minutes=14)
     await z.async_refresh()
     assert z.start_aktiv
     await z._aufgabe
@@ -550,11 +553,14 @@ async def test_entitaeten() -> None:
     await schalter.async_turn_on()
     assert schalter.is_on is True
 
-    # Portainer weg: Sensor ohne Zahl, „erreichbar“ aus
+    # Portainer weg (zweimal in Folge): Sensor ohne Zahl, „erreichbar“ aus
     nas.sitzung.antworten["/api/endpoints"] = ClientConnectionError("weg")
+    weg = UHR.jetzt
+    await z.async_refresh()
+    UHR.vor(minutes=1)
     await z.async_refresh()
     assert erreichbar.is_on is False and nicht.native_value is None and nicht.icon == "mdi:lan-disconnect"
-    assert erreichbar.extra_state_attributes["nicht_erreichbar_seit"] == UHR.jetzt.isoformat()
+    assert erreichbar.extra_state_attributes["nicht_erreichbar_seit"] == weg.isoformat()
 
 
 async def test_geraet_bleibt_beim_aufraeumen() -> None:
@@ -573,3 +579,98 @@ async def test_geraet_bleibt_beim_aufraeumen() -> None:
     await kern.async_refresh()
     kennungen = {k for g in hass.geraete.geraete.values() for _, k in g.identifiers}
     assert "zustand" in kennungen and "2_mealie" in kennungen
+
+
+async def test_einzelne_zeitueberschreitung_zaehlt_nicht() -> None:
+    nas = nas_mit_ids()
+    _, _, kern, z, _ = zustand_bauen(nas)
+    await z.async_refresh()
+    alt = nas.sitzung.antworten["/api/endpoints"]
+    nas.sitzung.antworten["/api/endpoints"] = ClientConnectionError("Zeitüberschreitung")
+    UHR.vor(minutes=1)
+    await z.async_refresh()
+    assert z.data["erreichbar"] is True and z.data["nicht_gestartet"] == 0 and z.portainer_info()["seit"] is None
+    nas.sitzung.antworten["/api/endpoints"] = alt
+    UHR.vor(minutes=1)
+    await z.async_refresh()
+    UHR.vor(minutes=1)
+    nas.sitzung.antworten["/api/endpoints"] = ClientConnectionError("Zeitüberschreitung")
+    await z.async_refresh()  # wieder nur einmal – der Zähler fing nach der Antwort von vorn an
+    assert z.data["erreichbar"] is True
+
+
+# ---------------------------------------------------------------- Neustart-Regel
+
+
+def regeln_beantworten(nas: Nas, regeln: dict[str, str]) -> list[str]:
+    """docker inspect je Container (GET …/containers/<id>/json) mit der Neustart-Regel; merkt sich die Abfragen."""
+    gefragt: list[str] = []
+
+    def antwort(cid: str, regel: str):
+        def inspect(anfrage: dict[str, Any]) -> Antwort:
+            gefragt.append(cid)
+            return Antwort(200, {"Id": cid, "HostConfig": {"RestartPolicy": {"Name": regel, "MaximumRetryCount": 0}}})
+
+        return inspect
+
+    for c in nas.container:
+        cid = c["Id"]
+        nas.sitzung.antworten[f"/api/endpoints/2/docker/containers/{cid}/json"] = antwort(cid, regeln.get(cid, "always"))
+    return gefragt
+
+
+async def test_neustart_regel() -> None:
+    nas = nas_mit_ids()
+    gefragt = regeln_beantworten(
+        nas,
+        {
+            "id-mealie": "on-failure",
+            "id-paperlessngx-webserver-1": "unless-stopped",
+            "id-paperlessngx-db-1": "",  # keine Regel
+            "id-eigenbau": "always",
+        },
+    )
+    hass, eintrag, kern, z, _ = zustand_bauen(nas)
+    eintrag.runtime_data = kern
+    await z.async_refresh()
+    einheiten = z.data["einheiten"]
+    assert einheiten["2_mealie"]["ohne_neustart"] == [{"name": "mealie", "regel": "on-failure"}]
+    assert einheiten["2_paperlessngx"]["ohne_neustart"] == [{"name": "paperlessngx-db-1", "regel": "no"}]
+    assert einheiten["2_portainer"]["ohne_neustart"] == [] and einheiten["2_eigenbau"]["ohne_neustart"] == []
+    assert len(gefragt) == len(nas.container)
+
+    # nur neue Container werden nachgeschlagen
+    UHR.vor(minutes=1)
+    await z.async_refresh()
+    assert len(gefragt) == len(nas.container)
+    nas.container[2]["Id"] = "id-mealie-neu"  # Stack neu bereitgestellt → neuer Container
+    nas.sitzung.antworten["/api/endpoints/2/docker/containers/id-mealie-neu/json"] = Antwort(
+        200, {"HostConfig": {"RestartPolicy": {"Name": "unless-stopped"}}}
+    )
+    UHR.vor(minutes=1)
+    await z.async_refresh()
+    assert z.data["einheiten"]["2_mealie"]["ohne_neustart"] == [] and "id-mealie" not in z._regeln
+
+    # im Sensor nur Apps, die überwacht werden
+    neu: list[Any] = []
+    await sensor.async_setup_entry(hass, eintrag, neu.extend)
+    neu[0].hass = hass
+    attribute = neu[0].extra_state_attributes
+    assert attribute["ohne_neustart"] == [
+        {
+            "id": "2_paperlessngx",
+            "name": "Paperless-ngx",
+            "stack": "paperlessngx",
+            "container": [{"name": "paperlessngx-db-1", "regel": "no"}],
+        }
+    ]
+
+
+def test_ohne_neustart_einmalige_aufgabe() -> None:
+    app = c_mit("immich_server", "ghcr.io/immich-app/immich-server:v3.4.2", "immich", "running", "Up 1 hour")
+    migration = c_mit("immich_migration", "ghcr.io/immich-app/immich-server:v3.4.2", "immich", "exited", "Exited (0) 1 hour ago")
+    regeln = {"id-immich_server": "unless-stopped", "id-immich_migration": "no"}
+    e = logik.einheiten_bilden(eintraege(app, migration), regeln=regeln)["2_immich"]
+    assert e["ohne_neustart"] == []  # die Migration soll gar nicht wieder starten
+    # unbekannte Regel (noch nicht nachgeschlagen): keine Warnung
+    assert logik.einheiten_bilden(eintraege(app))["2_immich"]["ohne_neustart"] == []

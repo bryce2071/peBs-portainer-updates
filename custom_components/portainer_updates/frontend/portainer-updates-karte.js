@@ -24,6 +24,8 @@
  * nicht gestartet sind (rot, mit Grund, „Starten“ je App und „Alle starten“) – die Zahl steht rot auch im Tab-Titel
  * („!“, wenn Portainer nicht antwortet). Darüber, ob das letzte Starten geklappt hat (von Hand oder selbst, 24 Stunden,
  * wegklickbar), und der Schalter „Automatisch starten“. In den App-Bereichen steht der aktuelle Stand samt „Starten“.
+ * Neustart-Regel: Apps, deren Container Docker nach einem Neustart der NAS nicht von selbst startet (Regel nicht
+ * „always“/„unless-stopped“), stehen oben als Warnung (aufklappbar, mit Abhilfe) und im App-Bereich.
  *
  * type: custom:portainer-updates-karte
  * titel: App-Updates            # optional
@@ -39,7 +41,7 @@
   const EDITOR_TAG = "portainer-updates-karte-editor";
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.11.0";
+  const VERSION = "1.12.0";
   const HERKUNFT = "peBs Portainer-Updates";
   if (customElements.get(TAG)) return;
 
@@ -143,6 +145,11 @@
     if (st.attributes.portainer_erreichbar === false) return { anzahl: 1, weg: true };
     const n = Number(st.state);
     return { anzahl: Number.isFinite(n) && n > 0 ? n : 0, weg: false };
+  }
+
+  // Neustart-Regel lesbar: no → „keine“
+  function regelText(regel) {
+    return !regel || regel === "no" ? "keine Neustart-Regel" : regel;
   }
 
   // ["A"] → "A", ["A", "B"] → "A und B", ["A", "B", "C"] → "A, B und C"
@@ -275,6 +282,15 @@
     .speichert { color: var(--primary-color); animation: blinken 1.2s ease-in-out infinite; }
     .hinweis.aus ha-icon { color: ${FARBEN.gestoppt}; }
     .aus-block { display: flex; flex-direction: column; gap: 6px; }
+    details.neustart { border: 1px solid var(--warning-color, #ff9800); border-radius: 10px; padding: 6px 10px; }
+    details.neustart > summary { cursor: pointer; list-style: none; display: flex; gap: 8px; align-items: flex-start; }
+    details.neustart > summary::-webkit-details-marker { display: none; }
+    details.neustart > summary > ha-icon { --mdc-icon-size: 20px; color: var(--warning-color, #ff9800); flex: none; }
+    details.neustart > summary .pfeil { margin-left: auto; transition: transform .2s; color: var(--secondary-text-color); }
+    details.neustart[open] > summary .pfeil { transform: rotate(180deg); }
+    details.neustart .neustart-text { padding: 6px 0 2px 28px; font-size: 0.92em; line-height: 1.45; }
+    details.neustart .neustart-text ul { margin: 0 0 6px; padding-left: 18px; }
+    .hinweis.neustart-hinweis ha-icon { color: var(--warning-color, #ff9800); }
     @media (prefers-reduced-motion: reduce) {
       .start-ergebnis.laeuft > ha-icon, .knopf.dreht ha-icon { animation: none; }
       .speichert { animation-duration: 2s; }
@@ -1796,6 +1812,8 @@
         "<b>Selbst starten:</b> Läuft eine App eine Weile nicht (Standard 15 Minuten, einstellbar: Optionen der Integration → „Wie oft nachsehen und selbst starten“, 0 = nie), startet die Integration sie selbst – höchstens 3-mal je Ausfall, danach wartet sie auf dich. Nicht während eines Updates und nicht bei Stacks, die in Portainer gestoppt wurden – die hat jemand bewusst angehalten.",
         "<b>Ergebnis:</b> Über allem steht, ob das letzte Starten geklappt hat – grün mit ✓ oder rot mit dem Grund, dazu ob es von Hand oder selbst war. Der Hinweis bleibt 24 Stunden oder bis du ihn mit ✕ wegklickst.",
         "<b>Portainer antwortet nicht:</b> Mit dem Zugang zur DSM (Optionen → „Snapshot vor Updates“) startet die Integration den Portainer-Container über den Container Manager – selbst nach der Ausfallzeit oder mit dem Knopf. Lehnt die DSM die Anmeldung ab, versucht sie es nicht selbst wieder (sonst sperrt die DSM Home Assistant aus).",
+        "<b>Neustart-Regel:</b> Je Container liest die Integration einmal nach, ob Docker ihn nach einem Neustart der NAS (auch nach einem Stromausfall) von selbst startet. Das tut Docker nur bei <code>always</code> oder <code>unless-stopped</code> – nicht bei <code>on-failure</code> (greift nur nach einem Absturz) und nicht ohne Regel. Solche Apps stehen oben als Warnung; aufgeklappt steht, welche Container es sind und wie du es behebst: im Stack bei jedem Dienst <code>restart: unless-stopped</code> eintragen und „Update the stack“.",
+        "<b>Kurze Aussetzer:</b> Antwortet Portainer einmal nicht (die NAS ist manchmal stark ausgelastet), meldet die Karte das erst, wenn es auch bei der nächsten Prüfung so ist.",
         "<b>Bewusst gestoppt lassen:</b> Optionen der Integration → „App anpassen“ → „Darf gestoppt sein“ – die App zählt dann nicht mit und wird nicht gestartet. Ganz abschalten lässt sich das selbst Starten mit <b>Automatisch starten</b> hier oben.",
         "Für eigene Automationen: am Gerät „peBs Portainer-Updates“ gibt es <b>Portainer erreichbar</b>, <b>Nicht gestartet</b> (Zahl), den Knopf <b>Gestoppte starten</b> und den Schalter <b>Automatisch starten</b>; nach jedem Start kommt das Ereignis <code>portainer_updates_gestartet</code>.",
       ]);
@@ -1971,6 +1989,13 @@
       return (z.a.nicht_laufend || []).find((e) => e.id === appId) || null;
     }
 
+    // Startet Docker diese App nach einem Neustart der NAS nicht von selbst? (Eintrag aus ohne_neustart oder null)
+    _ohneNeustart(appId) {
+      const z = this._zustand();
+      if (!z || !appId) return null;
+      return (z.a.ohne_neustart || []).find((e) => e.id === appId) || null;
+    }
+
     // Weiß „Läuft alles?“ gerade Bescheid? Dann ersetzt es den Hinweis „läuft gerade nicht“ aus dem letzten Abgleich.
     _zustandAktuell() {
       const z = this._zustand();
@@ -2019,6 +2044,7 @@
         a.portainer,
         a.nicht_laufend,
         a.ausgenommen,
+        a.ohne_neustart,
         a.anzahl_apps,
         a.start_laeuft,
         a.letzter_start,
@@ -2054,7 +2080,45 @@
         const namen = a.ausgenommen.map((e) => `${e.name} (${e.grund || "läuft nicht"})`).join(", ");
         teile.push(el("div", { class: "ausgenommen", text: `Darf gestoppt sein, zählt nicht mit: ${namen}` }));
       }
+      if (!weg && (a.ohne_neustart || []).length) teile.push(this._neustartWarnung(a.ohne_neustart));
       b.replaceChildren(...teile);
+    }
+
+    // Warnung: diese Apps startet Docker nach einem Neustart der NAS nicht von selbst – aufklappbar, mit Abhilfe
+    _neustartWarnung(liste) {
+      const details = el(
+        "details",
+        { class: "neustart", open: this._neustartOffen ? true : null },
+        el(
+          "summary",
+          {},
+          el("ha-icon", { icon: "mdi:alert-outline" }),
+          el("span", { text: `Nach einem Neustart der NAS starten nicht von selbst: ${namenListe(liste.map((e) => e.name))}` }),
+          el("ha-icon", { class: "pfeil", icon: "mdi:chevron-down" })
+        )
+      );
+      details.addEventListener("toggle", () => {
+        this._neustartOffen = details.open;
+      });
+      const ul = el("ul");
+      for (const e of liste) {
+        const container = (e.container || []).map((c) => `${c.name} (${regelText(c.regel)})`).join(", ");
+        ul.append(el("li", {}, el("b", { text: e.name }), e.stack ? ` – Stack ${e.stack}: ` : ": ", container));
+      }
+      const stacks = liste.map((e) => e.stack).filter(Boolean);
+      details.append(
+        el(
+          "div",
+          { class: "neustart-text" },
+          ul,
+          "Ihre Neustart-Regel ist nicht „always“ oder „unless-stopped“. Beim Herunterfahren beenden sich die Container sauber – „on-failure“ greift aber nur nach einem Absturz, also bleiben sie danach aus (z. B. nach einem Stromausfall). ",
+          el("b", { text: "Abhilfe: " }),
+          `In Portainer → Stacks → ${stacks.length ? namenListe(stacks) : "der Stack"} → Editor bei jedem Dienst `,
+          el("code", { text: "restart: unless-stopped" }),
+          " eintragen (statt „on-failure“ bzw. zusätzlich, wo nichts steht) und „Update the stack“ drücken. Die App startet dabei einmal kurz neu. Bis dahin startet „Automatisch starten“ sie nach der Ausfallzeit selbst."
+        )
+      );
+      return details;
     }
 
     // Laufender Start (dreht) bzw. Ergebnis des letzten: grün ✓, orange teilweise, rot mit Grund – wegklickbar
@@ -2339,6 +2403,7 @@
       const zustandSig = [
         this._zustandAktuell(),
         this._einheit(rest.app_id),
+        this._ohneNeustart(rest.app_id),
         z && z.a.start_laeuft ? (z.a.start_laeuft.apps || []).map((x) => x.id) : null,
         this._startKlick ? this._startKlick.ziel : null,
       ];
@@ -2552,6 +2617,24 @@
       }
       const einheit = this._einheit(a.app_id);
       if (einheit) karte.append(this._ausBlock(einheit));
+      const neustart = this._ohneNeustart(a.app_id);
+      if (neustart) {
+        const container = (neustart.container || []).map((c) => `${c.name} (${regelText(c.regel)})`).join(", ");
+        karte.append(
+          el(
+            "div",
+            { class: "hinweis neustart-hinweis" },
+            el("ha-icon", { icon: "mdi:restart-alert" }),
+            el(
+              "span",
+              {},
+              `Startet nach einem Neustart der NAS nicht von selbst – Neustart-Regel: ${container}. Abhilfe: im Stack bei jedem Dienst `,
+              el("code", { text: "restart: unless-stopped" }),
+              " eintragen und „Update the stack“."
+            )
+          )
+        );
+      }
       if (uebersprungen) {
         karte.append(
           el(

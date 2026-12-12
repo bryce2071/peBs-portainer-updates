@@ -14,6 +14,11 @@
   „Darf gestoppt sein“ und nicht, solange der Schalter „Automatisch starten“ aus ist.
 - Lehnt die DSM die Anmeldung ab, versucht die Integration es nicht mehr selbst (sonst sperrt die DSM die Adresse von
   Home Assistant) – erst wieder nach einer neuen Anmeldung in den Optionen oder auf Knopfdruck.
+- Nicht erreichbar ist Portainer erst nach 2 Fehlschlägen in Folge – eine einzelne Zeitüberschreitung (NAS gerade stark
+  ausgelastet) löst noch nichts aus.
+- Neustart-Regel: je Container einmal nachgeschlagen (docker inspect, neu nur bei neuer Container-ID). Ohne „always“
+  oder „unless-stopped“ startet Docker den Container nach einem Neustart der NAS nicht von selbst – das steht als
+  Warnung in der Karte.
 
 Ohne Home Assistant testbar: Portainer, DSM, Speicher, Uhr und Warten kommen von außen.
 """
@@ -36,6 +41,8 @@ from homeassistant.util import dt as dt_util
 from . import logik
 from .api import DsmAnmeldungFehler, DsmFehler, PortainerAnmeldungFehler, PortainerFehler
 from .const import (
+    NEUSTART_REGEL_JE_ABFRAGE,
+    WEG_NACH_FEHLSCHLAEGEN,
     CONF_DSM_BENUTZER,
     CONF_DSM_GERAET,
     CONF_DSM_PASSWORT,
@@ -94,6 +101,9 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
         self._portainer_weg: dict[str, Any] | None = None  # seit, versuche, letzter_versuch
         self._portainer_name: str | None = None
         self._dsm_gesperrt: dict[str, Any] | None = None  # {"text", "zugang"} nach abgelehnter Anmeldung
+        self._fehlschlaege = 0  # Abfragen in Folge, auf die Portainer nicht geantwortet hat
+        self._erster_fehlschlag: datetime | None = None
+        self._regeln: dict[str, str] = {}  # Container-ID → Neustart-Regel (always, unless-stopped, on-failure, no)
         self.schlafen = asyncio.sleep  # in Tests austauschbar
         self.start_pruefen_s: float = START_PRUEFEN_S
         self.start_takt_s: float = START_TAKT_S
@@ -177,7 +187,11 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
             return "weg", None, str(err)
         if fehlend and not container:
             return "weg", None, "Portainer hat keine Container geliefert"
-        einheiten = logik.einheiten_bilden(container, stacks, self.kern.app_optionen, self._namen())
+        try:
+            await self._regeln_holen(container)
+        except PortainerAnmeldungFehler as err:
+            return "anmeldung", None, str(err)
+        einheiten = logik.einheiten_bilden(container, stacks, self.kern.app_optionen, self._namen(), self._regeln)
         # Umgebungen, die gerade nicht geantwortet haben: letzter Stand
         for app_id, e in self._einheiten.items():
             if e.get("umgebung_id") in fehlend and app_id not in einheiten:
@@ -187,6 +201,33 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
             self._portainer_name = name
             await self._speichern()
         return "ok", einheiten, None
+
+    async def _regeln_holen(self, container: list[dict[str, Any]]) -> None:
+        """Neustart-Regel je Container – die ändert sich nur mit dem Container, also nur neue IDs nachschlagen."""
+        da: set[str] = set()
+        neu = 0
+        for eintrag in container:
+            daten = eintrag.get("daten") or {}
+            cid = daten.get("Id")
+            if not cid:
+                continue
+            da.add(cid)
+            if cid in self._regeln or neu >= NEUSTART_REGEL_JE_ABFRAGE:
+                continue
+            neu += 1
+            try:
+                details = await self.portainer.container_details((eintrag.get("umgebung") or {}).get("id"), cid)
+            except PortainerAnmeldungFehler:
+                raise
+            except PortainerFehler as err:
+                _LOGGER.debug("Neustart-Regel von %s nicht lesbar: %s", logik.container_name(daten), err)
+                continue
+            if details is None:
+                continue
+            regel = ((details.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name")
+            self._regeln[cid] = str(regel or "no")
+        for cid in [c for c in self._regeln if c not in da]:
+            del self._regeln[cid]
 
     async def _async_update_data(self) -> dict[str, Any]:
         jetzt = dt_util.utcnow()
@@ -201,12 +242,22 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
         self, status: str, einheiten: dict[str, dict[str, Any]] | None, fehler: str | None, jetzt: datetime
     ) -> None:
         vorher = self._status
-        self._status, self._fehler = status, fehler
         if status == "weg":
+            self._fehlschlaege += 1
+            if self._fehlschlaege == 1:
+                self._erster_fehlschlag = jetzt
+            if self._fehlschlaege < WEG_NACH_FEHLSCHLAEGEN and self._stand is not None and vorher != "weg":
+                # eine einzelne Zeitüberschreitung – bei viel Last auf der NAS kommt das vor – zählt noch nicht
+                _LOGGER.debug("Portainer hat einmal nicht geantwortet: %s", fehler)
+                return
+            self._status, self._fehler = status, fehler
             if self._portainer_weg is None:
-                self._portainer_weg = {"seit": jetzt, "versuche": 0, "letzter_versuch": None}
+                self._portainer_weg = {"seit": self._erster_fehlschlag or jetzt, "versuche": 0, "letzter_versuch": None}
                 _LOGGER.warning("Portainer antwortet nicht: %s", fehler)
             return
+        self._fehlschlaege = 0
+        self._erster_fehlschlag = None
+        self._status, self._fehler = status, fehler
         if self._portainer_weg is not None:
             _LOGGER.info("Portainer antwortet wieder")
             self._portainer_weg = None

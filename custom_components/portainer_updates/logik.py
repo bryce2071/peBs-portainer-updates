@@ -1437,18 +1437,41 @@ def einheit_bewerten(
     return {**ergebnis, "zustand": "teilweise" if haupt_laeuft else "beendet", "grund": _grund(aus), "startbar": True}
 
 
+NEUSTART_OK = frozenset({"always", "unless-stopped"})  # startet Docker nach einem Neustart der NAS von selbst
+
+
+def ohne_neustart(
+    mitglieder: list[dict[str, Any]], haupt: dict[str, Any] | None, regeln: dict[str, str] | None
+) -> list[dict[str, str]]:
+    """Container, die Docker nach einem Neustart der NAS nicht von selbst startet: Neustart-Regel „no“ oder
+    „on-failure“ (die greift nur nach einem Absturz – beim Herunterfahren beenden sich die Container aber sauber).
+
+    Einmalige Aufgaben (sauber beendet, während die App läuft) sollen gar nicht neu starten – die zählen nicht.
+    Container, deren Regel noch nicht bekannt ist, ebenso wenig.
+    """
+    ergebnis = []
+    for c in mitglieder:
+        regel = (regeln or {}).get(c.get("cid") or "")
+        if regel is None or regel in NEUSTART_OK or _einmalige_aufgabe(c, haupt):
+            continue
+        ergebnis.append({"name": c["name"], "regel": regel})
+    return ergebnis
+
+
 def einheiten_bilden(
     container: list[dict[str, Any]],
     stacks: Any = None,
     optionen: dict[str, dict[str, Any]] | None = None,
     namen: dict[str, str] | None = None,
+    regeln: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Container aus Portainer (wie bei apps_bilden) → je App eine Einheit: läuft sie, und was wäre zu starten?
 
     Dazu kommen in Portainer gestoppte Stacks – deren Container entfernt Portainer beim Stoppen. Hilfs-Container
     (Updater, nie gestartete ohne Stack) zählen nicht, ausgeblendete Apps auch nicht. Apps mit „Darf gestoppt sein“
     stehen mit ``ueberwacht: False`` drin. ``namen``: Anzeigenamen je App-ID (aus dem letzten Abgleich) für gestoppte
-    Stacks, von denen kein Container mehr da ist.
+    Stacks, von denen kein Container mehr da ist. ``regeln``: Neustart-Regel je Container-ID (docker inspect) – daraus
+    ``ohne_neustart``.
     """
     optionen = optionen or {}
     stack_ids = stack_ids_bilden(stacks)
@@ -1476,6 +1499,7 @@ def einheiten_bilden(
             "haupt": haupt["name"],
             "container": [{"name": c["name"], "zustand": c.get("zustand")} for c in mitglieder],
             "ueberwacht": not opt.get(GESTOPPT_OK),
+            "ohne_neustart": ohne_neustart(mitglieder, haupt, regeln),
             **einheit_bewerten(mitglieder, haupt, app_id in inaktiv),
         }
     for app_id, s in inaktiv.items():
@@ -1494,6 +1518,7 @@ def einheiten_bilden(
             "haupt": None,
             "container": [],
             "ueberwacht": not opt.get(GESTOPPT_OK),
+            "ohne_neustart": [],
             **einheit_bewerten([], None, True),
         }
     return einheiten

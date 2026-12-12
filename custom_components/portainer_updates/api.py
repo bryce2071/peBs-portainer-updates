@@ -72,8 +72,9 @@ class PortainerApi:
             raise PortainerFehler(fehlertext(err)) from err
 
     async def umgebungen(self) -> list[dict[str, Any]]:
-        """Docker-Umgebungen von Portainer (ohne Kubernetes)."""
-        daten = await self._holen("/api/endpoints")
+        """Docker-Umgebungen von Portainer (ohne Kubernetes) – ohne Portainers gespeicherte Momentaufnahmen (Images,
+        Volumes …), die sonst bei jeder Abfrage mitkämen; ältere Portainer-Versionen übergehen den Zusatz."""
+        daten = await self._holen("/api/endpoints", {"excludeSnapshots": "true"})
         if not isinstance(daten, list):
             raise PortainerFehler("unerwartete Antwort auf /api/endpoints")
         return [u for u in daten if isinstance(u, dict) and u.get("Type") in UMGEBUNGS_TYPEN]

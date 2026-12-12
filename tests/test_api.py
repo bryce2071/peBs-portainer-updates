@@ -26,6 +26,8 @@ async def test_umgebungen_und_container() -> None:
     assert p.url == "http://192.168.178.2:9000"
     umgebungen = await p.umgebungen()
     assert [u["Id"] for u in umgebungen] == [2]
+    # ohne Portainers Momentaufnahmen – die Antwort bleibt klein, auch bei der Prüfung jede Minute
+    assert sitzung.anfragen[-1]["params"] == {"excludeSnapshots": "true"}
     assert await p.container(2) == [{"Names": ["/a"]}]
     anfrage = sitzung.anfragen[-1]
     assert anfrage["headers"]["X-API-Key"] == SCHLUESSEL and anfrage["params"] == {"all": "1"}

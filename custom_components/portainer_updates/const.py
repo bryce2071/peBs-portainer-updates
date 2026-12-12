@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "portainer_updates"
 NAME = "peBs Portainer-Updates"
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 
 # Einrichtung (data)
 CONF_URL = "url"
@@ -56,6 +56,8 @@ HUB_ABSTAND_H = 24  # so oft je Begleiter-Image bei Docker Hub nach neuen Hauptv
 
 # Läuft alles? – Portainer, Stacks und Container prüfen und bei Bedarf starten
 ZUSTAND_TAKT_S = 60  # so oft nachsehen, ob alles läuft
+WEG_NACH_FEHLSCHLAEGEN = 2  # erst nach so vielen Fehlschlägen in Folge gilt Portainer als nicht erreichbar
+NEUSTART_REGEL_JE_ABFRAGE = 20  # höchstens so viele Container je Prüfung nach ihrer Neustart-Regel fragen
 SELBST_STARTEN_VERSUCHE = 3  # so oft je Ausfall selbst starten – danach erst wieder, wenn es zwischendurch lief
 START_PRUEFEN_S = 90  # so lange nach dem Starten prüfen, ob alles läuft
 START_TAKT_S = 5  # in diesem Abstand
