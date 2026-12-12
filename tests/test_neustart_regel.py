@@ -455,3 +455,40 @@ def test_bericht_und_merkmale() -> None:
         "Anker (<<:)",
         "Variablen (${…})",
     ]
+
+
+async def test_portainer_stellt_im_hintergrund_bereit() -> None:
+    # PUT kommt sofort zurück, die Container ersetzt Portainer erst etwas später – darauf wird gewartet
+    nas, hass, kern, z = await bereit()
+    stack_einrichten(nas, 10, "mealie", MEALIE, neu_anlegen=False)
+    updates = direkt_erlauben(nas, "id-mealie")
+    liste = nas.sitzung.antworten["GET /api/endpoints/2/docker/containers/json"]
+    aufrufe = {"n": 0}
+
+    def spaeter(anfrage: dict[str, Any]) -> Antwort:
+        aufrufe["n"] += 1
+        if aufrufe["n"] == 4:  # vorher, direkt nach dem PUT, dann zweimal gewartet
+            for c in nas.container:
+                if c["Labels"].get("com.docker.compose.project") == "mealie":
+                    c["Id"] = "id-mealie-neu"
+                    nas.sitzung.antworten["/api/endpoints/2/docker/containers/id-mealie-neu/json"] = Antwort(
+                        200, {"HostConfig": {"RestartPolicy": {"Name": "unless-stopped"}}}
+                    )
+        return liste(anfrage)
+
+    nas.sitzung.antworten["GET /api/endpoints/2/docker/containers/json"] = spaeter
+    texte: list[str] = []
+    alt = z._veroeffentlichen
+
+    def merken() -> None:
+        if z.start_laeuft:
+            texte.append(z.start_laeuft["apps"][0]["text"])
+        alt()
+
+    z._veroeffentlichen = merken
+    await z.async_refresh()
+    await z.async_neustart_regel(app_id="2_mealie", warten=True)
+    (app,) = z.letzter_start["apps"]
+    assert app["ok"] is True and app["text"] == "startet jetzt auch nach einem Neustart der NAS von selbst"
+    assert app["bericht"].endswith("Container neu angelegt: 1 von 1") and updates == []
+    assert "Portainer stellt neu bereit – 0 von 1 Container ersetzt …" in texte

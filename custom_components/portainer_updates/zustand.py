@@ -47,6 +47,7 @@ from . import logik
 from .api import DsmAnmeldungFehler, DsmFehler, PortainerAnmeldungFehler, PortainerFehler
 from .const import (
     NEUSTART_REGEL_JE_ABFRAGE,
+    REGEL_NEU_ANLEGEN_S,
     WEG_NACH_FEHLSCHLAEGEN,
     CONF_DSM_BENUTZER,
     CONF_DSM_GERAET,
@@ -115,6 +116,7 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
         self.start_pruefen_s: float = START_PRUEFEN_S
         self.start_takt_s: float = START_TAKT_S
         self.start_mindestens_s: float = START_MINDESTENS_S
+        self.neu_anlegen_s: float = REGEL_NEU_ANLEGEN_S
 
     # ---------- Einstellungen und Speicher ----------
 
@@ -765,12 +767,34 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
         await self.portainer.stack_aktualisieren(stack_id, umgebung, neu, stack.get("Env") or [])
         if (await self.portainer.stack(stack_id)).get("Status") == logik.STACK_INAKTIV:
             await self.portainer.stack_starten(stack_id, umgebung)
-        info["ids_nachher"] = sorted(str(c.get("Id")) for c in await self.portainer.stack_container(umgebung, projekt))
+        alte = {str(c.get("cid")) for c in e.get("ohne_neustart") or [] if c.get("cid")}
+        info["ids_nachher"] = await self._warten_auf_neu(app, e, alte, lange=bool(dienste))
         for cid in info["ids_vorher"]:
             self._regeln.pop(cid, None)  # falls Docker Container behalten hat: neu nachschlagen
         app["bericht"] = logik.regel_bericht(info)
         _LOGGER.info("Neustart-Regel von %s: %s", e["name"], app["bericht"])
         return info
+
+    async def _warten_auf_neu(self, app: dict[str, Any], e: dict[str, Any], alte: set[str], lange: bool) -> list[str]:
+        """Portainer stellt den Stack teils im Hintergrund bereit: warten, bis die Container mit der alten Regel ersetzt
+        sind – höchstens ``neu_anlegen_s`` (stand die Regel schon richtig in der Datei, nur kurz). → Container-IDs."""
+        projekt, umgebung = str(e.get("stack") or ""), e["umgebung_id"]
+        grenze = self.neu_anlegen_s if lange else 2 * self.start_mindestens_s
+        runden = max(1, math.ceil(grenze / self.start_takt_s))
+        ids: list[str] = []
+        for runde in range(runden):
+            if runde:
+                await self.schlafen(self.start_takt_s)
+            ids = sorted(str(c.get("Id")) for c in await self.portainer.stack_container(umgebung, projekt))
+            noch = alte & set(ids)
+            if not noch:
+                break
+            app["text"] = (
+                f"Portainer stellt neu bereit – {len(alte) - len(noch)} von {len(alte)} "
+                f"{'Container' if len(alte) == 1 else 'Containern'} ersetzt …"
+            )
+            self._veroeffentlichen()
+        return ids
 
     async def _regel_container(self, app: dict[str, Any], e: dict[str, Any]) -> dict[str, Any] | None:
         """Einzelner Container: die Regel direkt ändern (docker update) – er läuft dabei weiter."""
@@ -785,8 +809,16 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
         for c in e.get("ohne_neustart") or []:
             if not c.get("cid"):
                 raise ValueError(f"den Container {c.get('name')} finde ich nicht mehr")
-            await self.portainer.container_regel_setzen(e["umgebung_id"], c["cid"], logik.NEUSTART_ZIEL)
-            self._regeln.pop(c["cid"], None)
+            try:
+                await self.portainer.container_regel_setzen(e["umgebung_id"], c["cid"], logik.NEUSTART_ZIEL)
+            except PortainerAnmeldungFehler:
+                raise
+            except PortainerFehler as err:
+                if not str(err).startswith("HTTP 404"):
+                    raise
+                continue  # gerade ersetzt – der neue kommt mit der Regel aus der Stack-Datei
+            finally:
+                self._regeln.pop(c["cid"], None)
             namen.append(str(c.get("name")))
         return namen
 

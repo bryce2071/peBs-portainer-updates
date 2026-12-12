@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "portainer_updates"
 NAME = "peBs Portainer-Updates"
-VERSION = "1.13.2"
+VERSION = "1.13.3"
 
 # Einrichtung (data)
 CONF_URL = "url"
@@ -63,7 +63,8 @@ SELBST_STARTEN_VERSUCHE = 3  # so oft je Ausfall selbst starten – danach erst 
 START_PRUEFEN_S = 90  # so lange nach dem Starten prüfen, ob alles läuft
 START_TAKT_S = 5  # in diesem Abstand
 START_MINDESTENS_S = 15  # erst nach dieser Zeit gilt ein gestarteter Container als „läuft“ (stürzt nicht gleich ab)
-START_ANZEIGEN_H = 24  # so lange steht das Ergebnis eines Starts oben in der Karte
+START_ANZEIGEN_H = 24
+REGEL_NEU_ANLEGEN_S = 480  # so lange auf das Neu-Anlegen warten (Portainer stellt im Hintergrund bereit)  # so lange steht das Ergebnis eines Starts oben in der Karte
 GERAET_ZUSTAND = "zustand"  # Kennung des Geräts „peBs Portainer-Updates“ mit Schalter, Knopf und Sensoren
 ZUSTAND_MARKER = "portainer_updates_zustand"  # Kennzeichen am Sensor „Nicht gestartet“, an dem ihn die Karte findet
 EREIGNIS_GESTARTET = "portainer_updates_gestartet"  # nach jedem Start (Knopf, Dienst oder selbst)
