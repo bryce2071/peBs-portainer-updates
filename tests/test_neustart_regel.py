@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -152,10 +153,16 @@ MEALIE = "services:\n  mealie:\n    image: ghcr.io/mealie-recipes/mealie:latest\
 
 
 def stack_einrichten(
-    nas: Nas, stack_id: int, name: str, datei: str, neue_regel: str | None = "unless-stopped", **daten: Any
+    nas: Nas,
+    stack_id: int,
+    name: str,
+    datei: str,
+    neue_regel: str | None = "unless-stopped",
+    neu_anlegen: bool = True,
+    **daten: Any,
 ) -> list[dict[str, Any]]:
     """Portainer-Stack mit Datei; „Update the stack“ legt die Container neu an (neue IDs, Regel ``neue_regel`` –
-    None: docker inspect der neuen Container schlägt fehl)."""
+    None: docker inspect der neuen Container schlägt fehl). ``neu_anlegen=False``: Docker Compose behält sie."""
     nas.stacks[:] = [s for s in nas.stacks if s["Id"] != stack_id]
     nas.stacks.append({"Id": stack_id, "Name": name, "EndpointId": 2, "Status": 1})
     stack = {"Id": stack_id, "Name": name, "Type": 2, "Status": 1, "Env": [{"name": "TZ", "value": "Europe/Berlin"}]}
@@ -167,6 +174,8 @@ def stack_einrichten(
 
     def put(anfrage: dict[str, Any]) -> Antwort:
         puts.append(anfrage)
+        if not neu_anlegen:
+            return Antwort(200, {"Id": stack_id})
         for c in nas.container:
             if c["Labels"].get("com.docker.compose.project") == name:
                 c["Id"] = f"{c['Id']}-neu"
@@ -179,7 +188,19 @@ def stack_einrichten(
         return Antwort(200, {"Id": stack_id})
 
     a[f"PUT /api/stacks/{stack_id}"] = put
+    a["GET /api/endpoints/2/docker/containers/json"] = stack_liste(nas)
     return puts
+
+
+def stack_liste(nas: Nas):
+    """GET …/containers/json mit Filter auf das Compose-Projekt (wie stack_container)."""
+
+    def liste(anfrage: dict[str, Any]) -> Antwort:
+        filter_ = json.loads((anfrage.get("params") or {}).get("filters") or "{}")
+        projekte = [w.split("=", 1)[1] for w in filter_.get("label") or [] if w.startswith("com.docker.compose.project=")]
+        return Antwort(200, [c for c in nas.container if c["Labels"].get("com.docker.compose.project") in projekte])
+
+    return liste
 
 
 async def bereit(regeln: dict[str, str] | None = None) -> tuple[Nas, Any, Any, Any]:
@@ -215,7 +236,13 @@ async def test_stack_umstellen() -> None:
     assert lauf["aktion"] == "regel" and lauf["status"] == "erfolgreich"
     assert lauf["meldung"] == "Mealie startet jetzt auch nach einem Neustart der NAS von selbst."
     assert lauf["apps"] == [
-        {"id": "2_mealie", "name": "Mealie", "ok": True, "text": "startet jetzt auch nach einem Neustart der NAS von selbst"}
+        {
+            "id": "2_mealie",
+            "name": "Mealie",
+            "ok": True,
+            "text": "startet jetzt auch nach einem Neustart der NAS von selbst",
+            "bericht": "Stack-Datei geändert (mealie: on-failure:5 → unless-stopped) · Container neu angelegt: 1 von 1",
+        }
     ]
     assert z.data["einheiten"]["2_mealie"]["ohne_neustart"] == [] and z.start_laeuft is None
     assert not [e for e in hass.bus.ereignisse if e[0] == "portainer_updates_gestartet"]  # kein „gestartet“
@@ -291,14 +318,59 @@ async def test_deploy_regel_und_git_abgebrochen() -> None:
     assert puts2 == [] and "Git-Repository" in z2.letzter_start["meldung"]
 
 
-async def test_regel_danach_noch_falsch() -> None:
+def direkt_erlauben(nas: Nas, cid: str, status: int = 200) -> list[dict[str, Any]]:
+    """POST …/containers/<cid>/update (docker update): danach meldet docker inspect „unless-stopped“."""
+    aufrufe: list[dict[str, Any]] = []
+
+    def update(anfrage: dict[str, Any]) -> Antwort:
+        aufrufe.append(anfrage)
+        if status >= 400:
+            return Antwort(status, {"message": "kaputt"})
+        nas.sitzung.antworten[f"/api/endpoints/2/docker/containers/{cid}/json"] = Antwort(
+            200, {"HostConfig": {"RestartPolicy": {"Name": "unless-stopped"}}}
+        )
+        return Antwort(200, {"Warnings": []})
+
+    nas.sitzung.antworten[f"POST /api/endpoints/2/docker/containers/{cid}/update"] = update
+    return aufrufe
+
+
+async def test_nicht_neu_angelegt_direkt_umgestellt() -> None:
+    # Docker Compose sah keine Änderung und behielt den Container → Regel direkt am Container
+    nas, hass, kern, z = await bereit()
+    puts = stack_einrichten(nas, 10, "mealie", MEALIE, neu_anlegen=False)
+    updates = direkt_erlauben(nas, "id-mealie")
+    await z.async_refresh()
+    await z.async_neustart_regel(app_id="2_mealie", warten=True)
+    assert len(puts) == 1 and len(updates) == 1
+    (app,) = z.letzter_start["apps"]
+    assert app["ok"] is True and z.letzter_start["status"] == "erfolgreich"
+    assert app["text"].endswith("(Regel direkt am Container gesetzt, Portainer hatte ihn nicht neu angelegt)")
+    assert app["bericht"].endswith("Container neu angelegt: 0 von 1")
+    assert z.data["einheiten"]["2_mealie"]["ohne_neustart"] == []
+
+
+async def test_neu_angelegt_aber_alte_regel_direkt_umgestellt() -> None:
+    # neuer Container, aber Docker meldet die alte Regel: direkt umgestellt, mit Hinweis auf die Stack-Datei
     nas, hass, kern, z = await bereit()
     stack_einrichten(nas, 10, "mealie", MEALIE, neue_regel="on-failure")
+    direkt_erlauben(nas, "id-mealie-neu")
     await z.async_refresh()
     await z.async_neustart_regel(app_id="2_mealie", warten=True)
     lauf = z.letzter_start
-    assert lauf["status"] == "fehlgeschlagen"
-    assert lauf["apps"][0]["text"] == "Docker meldet noch mealie (on-failure) – bitte in Portainer nachsehen"
+    assert lauf["status"] == "erfolgreich"
+    assert "Hinweis zu Mealie: die Regel ist jetzt direkt an mealie gesetzt" in lauf["meldung"]
+    assert "bitte die Stack-Datei in Portainer prüfen" in lauf["apps"][0]["hinweis"]
+
+
+async def test_direkt_umstellen_geht_nicht() -> None:
+    nas, hass, kern, z = await bereit()
+    stack_einrichten(nas, 10, "mealie", MEALIE, neu_anlegen=False)
+    direkt_erlauben(nas, "id-mealie", status=500)
+    await z.async_refresh()
+    await z.async_neustart_regel(app_id="2_mealie", warten=True)
+    (app,) = z.letzter_start["apps"]
+    assert app["ok"] is False and app["text"].startswith("Portainer meldet: HTTP 500")
 
 
 async def test_portainer_lehnt_bereitstellen_ab() -> None:
@@ -354,9 +426,32 @@ async def test_neue_regel_nicht_nachlesbar() -> None:
     stack_einrichten(nas, 10, "mealie", MEALIE, neue_regel=None)
     await z.async_refresh()
     await z.async_neustart_regel(app_id="2_mealie", warten=True)
-    assert z.letzter_start["apps"][0] == {
-        "id": "2_mealie",
-        "name": "Mealie",
-        "ok": False,
-        "text": "umgestellt – die neue Neustart-Regel ließ sich aber nicht nachlesen",
+    (app,) = z.letzter_start["apps"]
+    assert app["ok"] is False and app["text"] == "umgestellt – die neue Neustart-Regel ließ sich aber nicht nachlesen"
+
+
+def test_bericht_und_merkmale() -> None:
+    vorher: dict[str, str] = {}
+    _, dienste = logik.neustart_regel_setzen(PAPERLESS, vorher=vorher)
+    assert vorher == {
+        "redis": "on-failure:5",
+        "db": "on-failure:5",
+        "paperless": "on-failure:5",
+        "tika": "",
+        "gotenberg": "unless-stopped",
     }
+    info = {"vorher": vorher, "dienste": dienste, "ids_vorher": ["a", "b"], "ids_nachher": ["a", "c"]}
+    assert logik.regel_bericht(info) == (
+        "Stack-Datei geändert (redis: on-failure:5 → unless-stopped, db: on-failure:5 → unless-stopped, "
+        "paperless: on-failure:5 → unless-stopped, tika: keine → unless-stopped) · Container neu angelegt: 1 von 2"
+    )
+    assert logik.regel_bericht({"dienste": [], "ids_vorher": ["a"], "ids_nachher": ["a"]}) == (
+        "Stack-Datei stimmte schon · Container neu angelegt: 0 von 1"
+    )
+    assert logik.regel_bericht(None) == ""
+    assert logik.datei_merkmale(PAPERLESS) == []
+    assert logik.datei_merkmale("services:\n  a:\n    <<: *x\n    restart: ${R}\n    deploy:\n      x: 1\n") == [
+        "deploy",
+        "Anker (<<:)",
+        "Variablen (${…})",
+    ]

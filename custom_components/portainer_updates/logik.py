@@ -1648,7 +1648,9 @@ def _deploy_regel(zeilen: list[str], eigene: list[int], einzug: int, bis: int) -
     return None
 
 
-def neustart_regel_setzen(datei: str, ziel: str = NEUSTART_ZIEL) -> tuple[str, list[str]]:
+def neustart_regel_setzen(
+    datei: str, ziel: str = NEUSTART_ZIEL, vorher: dict[str, str] | None = None
+) -> tuple[str, list[str]]:
     """Stack-Datei: bei jedem Dienst die Neustart-Regel auf „unless-stopped“ → (neue Datei, umgestellte Dienste).
 
     Eine vorhandene restart-Zeile wird ersetzt, eine fehlende direkt unter dem Namen des Dienstes ergänzt. Dienste mit
@@ -1656,8 +1658,9 @@ def neustart_regel_setzen(datei: str, ziel: str = NEUSTART_ZIEL) -> tuple[str, l
     Reihenfolge und Schreibweise bleiben. Erkennt die Funktion den Aufbau nicht (Tabs, Dienste in Kurzschreibweise,
     Regel unter ``deploy: restart_policy`` – die ginge in Docker Compose vor …), kommt ValueError mit dem Grund; dann
     bleibt die Datei unangetastet. Mit PyYAML (in Home Assistant immer da) wird das Ergebnis gegengeprüft: außer der
-    Neustart-Regel darf sich nichts geändert haben.
+    Neustart-Regel darf sich nichts geändert haben. ``vorher`` bekommt je Dienst die bisherige Regel ("" = keine).
     """
+    vorher = vorher if vorher is not None else {}
     crlf = "\r\n" in datei
     zeilen = (datei.replace("\r\n", "\n") if crlf else datei).split("\n")
     if any(re.match(r"^ *\t", z) for z in zeilen):
@@ -1692,6 +1695,7 @@ def neustart_regel_setzen(datei: str, ziel: str = NEUSTART_ZIEL) -> tuple[str, l
         einzug = _einzug(zeilen[eigene[0]])
         deploy = _deploy_regel(zeilen, eigene, einzug, bis)
         if deploy is not None:
+            vorher[name] = f"deploy: {deploy or '–'}"
             if deploy in _DEPLOY_OK:
                 continue
             raise ValueError(
@@ -1709,11 +1713,13 @@ def neustart_regel_setzen(datei: str, ziel: str = NEUSTART_ZIEL) -> tuple[str, l
             break
         if treffer is not None:
             i, m = treffer
-            if m.group("wert").strip("\"'") in NEUSTART_OK:
+            vorher[name] = m.group("wert").strip("\"'")
+            if vorher[name] in NEUSTART_OK:
                 continue
             kommentar = f"  {m.group('kommentar')}" if m.group("kommentar") else ""
             ersetzen[i] = f"{m.group('einzug')}restart: {ziel}{kommentar}"
         else:
+            vorher[name] = ""
             einfuegen.append((kopf + 1, f"{' ' * einzug}restart: {ziel}"))
         umgestellt.append(name)
     for i, zeile in ersetzen.items():
@@ -1753,6 +1759,38 @@ def _gegenpruefen(alt: str, neu: str, umgestellt: list[str], ziel: str) -> None:
         raise ValueError("nach dem Umstellen hätte sich mehr als die Neustart-Regel geändert – abgebrochen")
 
 
+def datei_merkmale(datei: str) -> list[str]:
+    """Was in einer Stack-Datei die Neustart-Regel woanders festlegen könnte – nur Stichworte, kein Inhalt."""
+    merkmale = []
+    for wort, muster in (
+        ("deploy", r"^\s+deploy:"),
+        ("restart_policy", r"restart_policy"),
+        ("extends", r"^\s+extends:"),
+        ("Anker (<<:)", r"<<:"),
+        ("Variablen (${…})", r"restart:\s*\$\{"),
+    ):
+        if re.search(muster, datei, re.MULTILINE):
+            merkmale.append(wort)
+    return merkmale
+
+
+def regel_bericht(info: dict[str, Any] | None) -> str:
+    """Kurz, was beim Umstellen eines Stacks passiert ist – für das Ergebnis und das Protokoll."""
+    if not info:
+        return ""
+    teile = []
+    vorher = info.get("vorher") or {}
+    if info.get("dienste"):
+        aenderungen = [f"{n}: {vorher.get(n) or 'keine'} → {NEUSTART_ZIEL}" for n in info["dienste"]]
+        teile.append(f"Stack-Datei geändert ({', '.join(aenderungen)})")
+    elif "dienste" in info:
+        teile.append("Stack-Datei stimmte schon")
+    if info.get("ids_vorher") is not None and info.get("ids_nachher") is not None:
+        neu = len(set(info["ids_nachher"]) - set(info["ids_vorher"]))
+        teile.append(f"Container neu angelegt: {neu} von {len(info['ids_nachher'])}")
+    return " · ".join(teile)
+
+
 def regel_meldung(apps: list[dict[str, Any]]) -> tuple[str, str]:
     """(status, meldung) nach dem Umstellen der Neustart-Regel – wie start_meldung."""
     gut = [a.get("name") for a in apps if a.get("ok")]
@@ -1765,6 +1803,9 @@ def regel_meldung(apps: list[dict[str, Any]]) -> tuple[str, str]:
             f"{namen_liste(gut)} {'startet' if len(gut) == 1 else 'starten'} jetzt auch nach einem Neustart der NAS "
             "von selbst."
         )
+    for a in apps:
+        if a.get("ok") and a.get("hinweis"):
+            teile.append(f"Hinweis zu {a.get('name')}: {str(a['hinweis']).rstrip('.')}.")
     for a in schlecht:
         teile.append(f"{a.get('name')}: {str(a.get('text') or 'ließ sich nicht umstellen').rstrip('.')}.")
     status = "erfolgreich" if not schlecht else "teilweise" if gut else "fehlgeschlagen"

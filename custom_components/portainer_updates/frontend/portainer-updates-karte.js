@@ -41,7 +41,7 @@
   const EDITOR_TAG = "portainer-updates-karte-editor";
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.13.1";
+  const VERSION = "1.13.2";
   const HERKUNFT = "peBs Portainer-Updates";
   if (customElements.get(TAG)) return;
 
@@ -1823,7 +1823,7 @@
         "<b>Ergebnis:</b> Über allem steht, ob das letzte Starten geklappt hat – grün mit ✓ oder rot mit dem Grund, dazu ob es von Hand oder selbst war. Der Hinweis bleibt 24 Stunden oder bis du ihn mit ✕ wegklickst.",
         "<b>Portainer antwortet nicht:</b> Mit dem Zugang zur DSM (Optionen → „Snapshot vor Updates“) startet die Integration den Portainer-Container über den Container Manager – selbst nach der Ausfallzeit oder mit dem Knopf. Lehnt die DSM die Anmeldung ab, versucht sie es nicht selbst wieder (sonst sperrt die DSM Home Assistant aus).",
         "<b>Neustart-Regel:</b> Je Container liest die Integration einmal nach, ob Docker ihn nach einem Neustart der NAS (auch nach einem Stromausfall) von selbst startet. Das tut Docker nur bei <code>always</code> oder <code>unless-stopped</code> – nicht bei <code>on-failure</code> (greift nur nach einem Absturz) und nicht ohne Regel. Solche Apps stehen oben als Warnung – mit den betroffenen Containern.",
-        "<b>Umstellen</b> (je App) bzw. <b>Alle umstellen</b> in dieser Warnung oder im Bereich der App: Nach einer Rückfrage trägt die Integration bei Stacks in der Stack-Datei bei jedem Dienst <code>restart: unless-stopped</code> ein und stellt den Stack neu bereit wie „Update the stack“ (ohne Images neu zu laden) – die App startet dabei einmal kurz neu, mehrere Apps nacheinander. Einzelne Container stellt sie direkt um, die laufen weiter. Danach prüft sie, ob alles läuft und Docker die neue Regel meldet; das Ergebnis steht oben wie beim Starten. Nicht während eines Updates. Stacks aus einem Git-Repository, mit <code>deploy: restart_policy</code> oder mit unklarem Aufbau stellt sie nicht um – dann steht dort, warum (die Datei bleibt dann unverändert).",
+        "<b>Umstellen</b> (je App) bzw. <b>Alle umstellen</b> in dieser Warnung oder im Bereich der App: Nach einer Rückfrage trägt die Integration bei Stacks in der Stack-Datei bei jedem Dienst <code>restart: unless-stopped</code> ein und stellt den Stack neu bereit wie „Update the stack“ (ohne Images neu zu laden) – die App startet dabei einmal kurz neu, mehrere Apps nacheinander. Einzelne Container stellt sie direkt um, die laufen weiter. Danach prüft sie, ob alles läuft und Docker die neue Regel meldet – meldet Docker noch die alte (z. B. weil Docker Compose einen Container behalten hat), stellt sie die Regel direkt am Container um. Das Ergebnis steht oben wie beim Starten. Nicht während eines Updates. Stacks aus einem Git-Repository, mit <code>deploy: restart_policy</code> oder mit unklarem Aufbau stellt sie nicht um – dann steht dort, warum (die Datei bleibt dann unverändert).",
         "<b>Kurze Aussetzer:</b> Antwortet Portainer einmal nicht (die NAS ist manchmal stark ausgelastet), meldet die Karte das erst, wenn es auch bei der nächsten Prüfung so ist.",
         "<b>Bewusst gestoppt lassen:</b> Optionen der Integration → „App anpassen“ → „Darf gestoppt sein“ – die App zählt dann nicht mit und wird nicht gestartet. Ganz abschalten lässt sich das selbst Starten mit <b>Automatisch starten</b> hier oben.",
         "Für eigene Automationen: am Gerät „peBs Portainer-Updates“ gibt es <b>Portainer erreichbar</b>, <b>Nicht gestartet</b> (Zahl), den Knopf <b>Gestoppte starten</b> und den Schalter <b>Automatisch starten</b>; nach jedem Start kommt das Ereignis <code>portainer_updates_gestartet</code>. Die Dienste heißen <code>portainer_updates.starten</code> und <code>portainer_updates.neustart_regel</code>.",
@@ -2149,7 +2149,7 @@
           el("b", { text: "Umstellen: " }),
           "Bei Stacks trägt die Integration in der Stack-Datei bei jedem Dienst ",
           el("code", { text: "restart: unless-stopped" }),
-          " ein (statt „on-failure“ bzw. zusätzlich, wo nichts steht – sonst ändert sie nichts) und stellt den Stack neu bereit wie „Update the stack“, ohne Images neu zu laden. Die App startet dabei einmal kurz neu; bei mehreren Apps eine nach der anderen. Einzelne Container stellt sie direkt um – die laufen einfach weiter. Danach prüft sie, ob alles läuft und Docker die neue Regel meldet; das Ergebnis steht oben. Stacks aus einem Git-Repository oder mit „deploy: restart_policy“ stellt sie nicht um.",
+          " ein (statt „on-failure“ bzw. zusätzlich, wo nichts steht – sonst ändert sie nichts) und stellt den Stack neu bereit wie „Update the stack“, ohne Images neu zu laden. Die App startet dabei einmal kurz neu; bei mehreren Apps eine nach der anderen. Einzelne Container stellt sie direkt um – die laufen einfach weiter. Danach prüft sie, ob alles läuft und Docker die neue Regel meldet – sonst stellt sie die Regel direkt am Container um. Das Ergebnis steht oben. Stacks aus einem Git-Repository oder mit „deploy: restart_policy“ stellt sie nicht um.",
           el("br"),
           el("b", { text: "Von Hand: " }),
           `In Portainer → Stacks → ${stacks.length ? namenListe(stacks) : "der Stack"} → Editor bei jedem Dienst `,

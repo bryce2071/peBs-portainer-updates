@@ -726,10 +726,8 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
         for e in einheiten:
             app = next(a for a in lauf["apps"] if a["id"] == e["id"])
             try:
-                if e.get("art") == "stack":
-                    await self._regel_stack(app, e)
-                else:
-                    await self._regel_container(app, e)
+                info = await self._regel_stack(app, e) if e.get("art") == "stack" else await self._regel_container(app, e)
+                await self._regel_pruefen(app, e, info)
             except PortainerAnmeldungFehler:
                 for a in lauf["apps"]:
                     if a["ok"] is None:
@@ -739,15 +737,16 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
                 app.update(ok=False, text=f"Portainer meldet: {err} – bitte in Portainer nachsehen")
             except ValueError as err:  # Stack-Datei: Aufbau nicht sicher erkannt
                 app.update(ok=False, text=str(err))
-            else:
-                await self._regel_pruefen(app, e)
             self._veroeffentlichen()
 
-    async def _regel_stack(self, app: dict[str, Any], e: dict[str, Any]) -> None:
-        """Stack-Datei anpassen und neu bereitstellen – wie „Update the stack“ in Portainer, ohne Images neu zu laden."""
+    async def _regel_stack(self, app: dict[str, Any], e: dict[str, Any]) -> dict[str, Any]:
+        """Stack-Datei anpassen und neu bereitstellen – wie „Update the stack“ in Portainer, ohne Images neu zu laden.
+
+        Ergebnis für Prüfung und Bericht: bisherige Regel je Dienst, umgestellte Dienste, Container-IDs vorher/nachher.
+        """
         app["text"] = "Stack-Datei wird geprüft …"
         self._veroeffentlichen()
-        stack_id, umgebung = e["stack_id"], e["umgebung_id"]
+        stack_id, umgebung, projekt = e["stack_id"], e["umgebung_id"], str(e.get("stack") or "")
         stack = await self.portainer.stack(stack_id)
         if stack.get("GitConfig"):
             raise ValueError(
@@ -757,32 +756,55 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
         if stack.get("Type") not in (2, None):
             raise ValueError("das ist kein Compose-Stack – bitte in Portainer von Hand umstellen")
         datei = await self.portainer.stack_datei(stack_id)
-        neu, dienste = logik.neustart_regel_setzen(datei)
+        vorher: dict[str, str] = {}
+        neu, dienste = logik.neustart_regel_setzen(datei, vorher=vorher)
+        info: dict[str, Any] = {"vorher": vorher, "dienste": dienste, "merkmale": logik.datei_merkmale(datei)}
+        info["ids_vorher"] = sorted(str(c.get("Id")) for c in await self.portainer.stack_container(umgebung, projekt))
         app["text"] = "wird neu bereitgestellt – die App startet kurz neu …"
         self._veroeffentlichen()
-        _LOGGER.info(
-            "Neustart-Regel von %s: %s → unless-stopped, Stack wird neu bereitgestellt",
-            e["name"],
-            ", ".join(dienste) if dienste else "Stack-Datei stimmt schon",
-        )
         await self.portainer.stack_aktualisieren(stack_id, umgebung, neu, stack.get("Env") or [])
         if (await self.portainer.stack(stack_id)).get("Status") == logik.STACK_INAKTIV:
             await self.portainer.stack_starten(stack_id, umgebung)
-        for c in e.get("ohne_neustart") or []:
-            self._regeln.pop(c.get("cid") or "", None)  # falls Docker die Container behalten hat: neu nachschlagen
+        info["ids_nachher"] = sorted(str(c.get("Id")) for c in await self.portainer.stack_container(umgebung, projekt))
+        for cid in info["ids_vorher"]:
+            self._regeln.pop(cid, None)  # falls Docker Container behalten hat: neu nachschlagen
+        app["bericht"] = logik.regel_bericht(info)
+        _LOGGER.info("Neustart-Regel von %s: %s", e["name"], app["bericht"])
+        return info
 
-    async def _regel_container(self, app: dict[str, Any], e: dict[str, Any]) -> None:
+    async def _regel_container(self, app: dict[str, Any], e: dict[str, Any]) -> dict[str, Any] | None:
         """Einzelner Container: die Regel direkt ändern (docker update) – er läuft dabei weiter."""
         app["text"] = "wird umgestellt …"
         self._veroeffentlichen()
+        await self._regel_direkt(e)
+        return None
+
+    async def _regel_direkt(self, e: dict[str, Any]) -> list[str]:
+        """Neustart-Regel der Container aus ``ohne_neustart`` direkt ändern (docker update) → ihre Namen."""
+        namen = []
         for c in e.get("ohne_neustart") or []:
             if not c.get("cid"):
                 raise ValueError(f"den Container {c.get('name')} finde ich nicht mehr")
             await self.portainer.container_regel_setzen(e["umgebung_id"], c["cid"], logik.NEUSTART_ZIEL)
             self._regeln.pop(c["cid"], None)
+            namen.append(str(c.get("name")))
+        return namen
 
-    async def _regel_pruefen(self, app: dict[str, Any], e: dict[str, Any]) -> None:
-        """Nachsehen, ob die App läuft und Docker die neue Regel meldet – bis zu 90 Sekunden."""
+    async def _neu_abfragen(self, e: dict[str, Any]) -> tuple[bool, dict[str, Any] | None]:
+        """Einmal frisch nachsehen → (Portainer hat geantwortet, Einheit)."""
+        status, frisch, text = await self._abfragen()
+        self._uebernehmen(status, frisch, text, dt_util.utcnow())
+        if status != "ok" or frisch is None:
+            return False, None
+        return True, frisch.get(e["id"])
+
+    async def _regel_pruefen(self, app: dict[str, Any], e: dict[str, Any], info: dict[str, Any] | None = None) -> None:
+        """Nachsehen, ob die App läuft und Docker die neue Regel meldet – bis zu 90 Sekunden.
+
+        Meldet Docker bei einem Stack danach noch die alte Regel (Docker Compose hat einen Container nicht neu angelegt,
+        weil es keine Änderung sah, oder die Stack-Datei legt die Regel noch woanders fest), stellt die Integration sie
+        direkt am Container um – der läuft dabei weiter.
+        """
         app["text"] = "prüfe, ob alles läuft …"
         self._veroeffentlichen()
         runden = max(1, math.ceil(self.start_pruefen_s / self.start_takt_s))
@@ -791,18 +813,37 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
         geantwortet = False
         for runde in range(1, runden + 1):
             await self.schlafen(self.start_takt_s)
-            status, frisch, text = await self._abfragen()
-            self._uebernehmen(status, frisch, text, dt_util.utcnow())
-            if status != "ok" or frisch is None:
+            antwort, einheit = await self._neu_abfragen(e)
+            if not antwort:
                 continue
-            geantwortet = True
-            neu = frisch.get(e["id"])
+            geantwortet, neu = True, einheit
             if neu is None or neu.get("regel_offen"):
                 continue
             if neu["zustand"] == "laeuft" and not neu.get("ohne_neustart"):
                 break
             if runde >= mindestens and (neu["zustand"] == "laeuft" or not self._startet_noch(neu)):
                 break
+        direkt: list[str] = []
+        if info is not None and neu is not None and not neu.get("regel_offen") and neu.get("ohne_neustart"):
+            app["text"] = "Docker meldet noch die alte Regel – stelle sie direkt am Container um …"
+            self._veroeffentlichen()
+            behalten = [c["name"] for c in neu["ohne_neustart"] if c.get("cid") in set(info.get("ids_vorher") or [])]
+            alt = ", ".join(f"{c['name']} ({c['regel']})" for c in neu["ohne_neustart"])
+            direkt = await self._regel_direkt(neu)
+            _LOGGER.warning(
+                "Neustart-Regel von %s: Docker meldete nach dem Bereitstellen noch %s – direkt am Container umgestellt "
+                "(%s; nicht neu angelegt: %s; in der Stack-Datei: %s)",
+                e["name"],
+                alt,
+                app.get("bericht") or "–",
+                ", ".join(behalten) or "keiner",
+                ", ".join(info.get("merkmale") or []) or "nichts Besonderes",
+            )
+            antwort, einheit = await self._neu_abfragen(e)
+            if antwort:
+                geantwortet, neu = True, einheit
+            info["behalten"] = behalten
+        bericht = app.get("bericht")
         if neu is None:
             app.update(
                 ok=False,
@@ -812,11 +853,23 @@ class ZustandKern(DataUpdateCoordinator[dict[str, Any]]):
             app.update(ok=False, text="umgestellt – die neue Neustart-Regel ließ sich aber nicht nachlesen")
         elif neu.get("ohne_neustart"):
             liste = ", ".join(f"{c['name']} ({c['regel']})" for c in neu["ohne_neustart"])
-            app.update(ok=False, text=f"Docker meldet noch {liste} – bitte in Portainer nachsehen")
+            text = f"Docker meldet noch {liste}"
+            app.update(ok=False, text=f"{text} ({bericht}) – bitte in Portainer nachsehen" if bericht else f"{text} – bitte in Portainer nachsehen")
         elif neu["zustand"] != "laeuft":
             app.update(ok=False, text=f"Neustart-Regel umgestellt, aber {neu.get('grund') or 'die App läuft nicht'}")
         else:
             app.update(ok=True, text="startet jetzt auch nach einem Neustart der NAS von selbst")
+            if direkt and info is not None:
+                if info.get("behalten") and len(info["behalten"]) == len(direkt):
+                    # Docker Compose hatte die Container behalten – mit der neuen Stack-Datei bleibt es so
+                    app["text"] += " (Regel direkt am Container gesetzt, Portainer hatte ihn nicht neu angelegt)"
+                else:
+                    merkmale = ", ".join(info.get("merkmale") or [])
+                    app["hinweis"] = (
+                        f"die Regel ist jetzt direkt an {logik.namen_liste(direkt)} gesetzt – die Stack-Datei legt aber "
+                        f"wohl noch etwas anderes fest{f' ({merkmale})' if merkmale else ''}; beim nächsten Bereitstellen "
+                        "käme die alte Regel zurück, bitte die Stack-Datei in Portainer prüfen"
+                    )
 
     async def async_beenden(self) -> None:
         """Beim Entladen: einen laufenden Start abbrechen (die Container laufen trotzdem an)."""
