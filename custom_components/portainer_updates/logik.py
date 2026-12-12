@@ -1703,7 +1703,7 @@ def neustart_regel_setzen(datei: str, ziel: str = NEUSTART_ZIEL) -> tuple[str, l
             if _einzug(zeilen[i]) != einzug or not zeilen[i].lstrip(" ").startswith("restart:"):
                 continue
             m = _RESTART_ZEILE.match(zeilen[i])
-            if m is None:
+            if m is None or m.group("wert") in ("", "|", "|-", ">", ">-"):  # Wert fehlt oder steht darunter
                 raise ValueError(f"die Zeile „{zeilen[i].strip()[:60]}“ beim Dienst {name} kann ich nicht lesen")
             treffer = (i, m)
             break

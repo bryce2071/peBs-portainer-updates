@@ -118,10 +118,16 @@ def test_stack_datei_unklar_abgebrochen(datei: str, teil: str) -> None:
         logik.neustart_regel_setzen(datei)
 
 
-def test_gegenpruefung_mit_yaml() -> None:
-    # gültig für die Zeilen, aber das YAML danach wäre ein anderes (Wert in der nächsten Zeile) → abgebrochen
-    with pytest.raises(ValueError, match="mehr als die Neustart-Regel|kein gültiges YAML"):
+def test_wert_in_der_naechsten_zeile_abgebrochen() -> None:
+    with pytest.raises(ValueError, match="kann ich nicht lesen"):
         logik.neustart_regel_setzen("services:\n  app:\n    image: x\n    restart:\n      on-failure\n")
+
+
+def test_gegenpruefung_mit_yaml() -> None:
+    pytest.importorskip("yaml")  # in Home Assistant immer da
+    # zeilenweise unauffällig, aber doppelt: YAML nimmt den letzten Wert → mehr als nur die Regel geändert
+    with pytest.raises(ValueError, match="mehr als die Neustart-Regel"):
+        logik.neustart_regel_setzen("services:\n  app:\n    restart: no\n    image: x\n    restart: on-failure\n")
 
 
 def test_umstellbar_und_meldung() -> None:
