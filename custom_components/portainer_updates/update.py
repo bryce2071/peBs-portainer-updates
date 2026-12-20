@@ -106,6 +106,17 @@ class AppUpdate(CoordinatorEntity[PortainerUpdatesKern], UpdateEntity):
         app = self._app
         return super().available and app is not None and not app.get("ausgeblendet")
 
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        # peBs-Verbund (ab 1.16.0): Ist die Version installiert, auf die das Update wartete, schließt die Zentrale im
+        # peBs Assistenten Aufgaben und Claude-Fragen aus „Vor dem Update prüfen“ (Schlüssel aus „Weitergeben“).
+        installiert, neueste = self.installed_version, self.latest_version
+        wartet = getattr(self, "_vb_wartet", None)
+        if self.entity_id and logik.installiert_jetzt(wartet, installiert):
+            self.coordinator.verbund_melden(logik.verbund_meldung(self.entity_id, str(wartet), self.title or ""))
+        self._vb_wartet = neueste if neueste and installiert and neueste != installiert else None
+        super()._handle_coordinator_update()
+
     @property
     def installed_version(self) -> str | None:
         return (self._app or {}).get("installiert")

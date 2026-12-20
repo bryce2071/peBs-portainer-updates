@@ -158,6 +158,11 @@ class DataUpdateCoordinator[T]:
 class CoordinatorEntity[T]:
     def __init__(self, coordinator: Any) -> None:
         self.coordinator = coordinator
+        self.entity_id: str | None = None
+        self.geschrieben = 0
+
+    def _handle_coordinator_update(self) -> None:
+        self.geschrieben += 1
 
     @property
     def available(self) -> bool:

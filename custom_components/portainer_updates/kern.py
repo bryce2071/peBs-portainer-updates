@@ -38,6 +38,7 @@ from .const import (
     CONF_SCHLUESSEL,
     CONF_SSL_PRUEFEN,
     CONF_URL,
+    DOMAIN,
     HUB_ABSTAND_H,
     LAUF_ANZEIGEN_H,
     NAME,
@@ -86,6 +87,23 @@ class PortainerUpdatesKern(DataUpdateCoordinator[dict[str, Any]]):
         self.schlafen = asyncio.sleep  # Pausen zwischen den Prüfungen während eines Updates (in Tests austauschbar)
         self.start_optionen = deepcopy(dict(entry.options))
         self.zustand: Any = None  # „Läuft alles?“ (zustand.ZustandKern), wird beim Einrichten gesetzt
+
+    # ---------- peBs-Verbund (ab 1.16.0) ----------
+
+    def verbund_melden(self, meldung: dict[str, Any]) -> None:
+        """peBs-Verbund (ab 1.16.0): Meldung an die Zentrale im peBs Assistenten (verbund_status) – ohne sie nichts."""
+        if not self.hass.services.has_service("pebs_assistent", "verbund_status"):
+            return
+
+        async def melden() -> None:
+            try:
+                async with asyncio.timeout(30):
+                    await self.hass.services.async_call("pebs_assistent", "verbund_status",
+                                                        {"herkunft": DOMAIN, **meldung}, blocking=True)
+            except Exception as err:  # noqa: BLE001 – ohne Zentrale bleibt alles hier, wie es ist
+                _LOGGER.debug("Portainer-Updates: Meldung an den peBs-Verbund fehlgeschlagen: %s", err)
+
+        self.hass.async_create_task(melden())
 
     # ---------- DSM ----------
 

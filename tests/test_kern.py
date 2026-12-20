@@ -618,3 +618,41 @@ async def test_update_dialog_zeigt_weg_zur_karte() -> None:
     assert notizen.split("\n\n---\n\n", 1)[0].endswith("Rückfrage. [Zur Karte →](/lovelace/portainer-updates)")
     # die Karte holt die Notizen ohne den Hinweis
     assert "Updates startest du" not in kern.release_notizen("2_dawarich")
+
+
+async def test_verbund_meldet_installierte_version() -> None:
+    """peBs-Verbund (ab 1.16.0): Ist die Version installiert, auf die das Update wartete, geht eine Meldung mit dem
+    Schlüssel aus „Weitergeben“ („Vor dem Update prüfen“) an die Zentrale im peBs Assistenten."""
+    from types import SimpleNamespace
+
+    from portainer_updates import logik
+
+    nas = Nas()
+    hass, eintrag, kern = kern_bauen(nas)
+    await kern.async_refresh()
+    gemeldet: list[dict[str, Any]] = []
+
+    async def aufrufen(domain: str, dienst: str, daten: dict[str, Any], blocking: bool = False) -> None:
+        gemeldet.append({"dienst": f"{domain}.{dienst}", **daten})
+
+    hass.services = SimpleNamespace(has_service=lambda d, s: (d, s) == ("pebs_assistent", "verbund_status"),
+                                    async_call=aufrufen)
+    entitaeten: list[Any] = []
+    await update_plattform.async_setup_entry(hass, eintrag, entitaeten.extend)
+    paperless = next(e for e in entitaeten if e._app_id == "2_paperlessngx")
+    paperless.entity_id = "update.paperless_ngx"
+    paperless._handle_coordinator_update()  # wartet auf 3.5.2
+    assert gemeldet == [] and paperless.geschrieben == 1
+    kern.data["apps"]["2_paperlessngx"]["installiert"] = "3.5.2"
+    paperless._handle_coordinator_update()
+    await asyncio.gather(*hass.aufgaben)
+    assert len(gemeldet) == 1
+    m = gemeldet[0]
+    assert m["dienst"] == "pebs_assistent.verbund_status" and m["herkunft"] == "portainer_updates"
+    assert m["id"] == "pruefen:update.paperless_ngx:3.5.2" and m["status"] == "erledigt"
+    assert m["schluessel"] == logik.wg_schluessel("peBs Portainer-Updates", "pruefen:update.paperless_ngx:3.5.2")
+    paperless._handle_coordinator_update()  # nichts wartet mehr – keine zweite Meldung
+    await asyncio.gather(*hass.aufgaben)
+    assert len(gemeldet) == 1
+    assert logik.wg_schluessel("peBs Kontoauszüge", "hinweis:neu:777e94a5") == "w1hgpxyn"
+

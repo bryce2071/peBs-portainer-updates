@@ -41,7 +41,7 @@
   const EDITOR_TAG = "portainer-updates-karte-editor";
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.15.0";
+  const VERSION = "1.16.0";
   const HERKUNFT = "peBs Portainer-Updates";
   if (customElements.get(TAG)) return;
 
@@ -2252,6 +2252,7 @@
         "Geht vor dem Start der neuen Version etwas schief, startet die App wieder mit der alten. Danach steht in der Karte der Rückweg (alte Image-Zeile, Name des Snapshots). Es läuft immer nur ein Update gleichzeitig.",
         "Portainer selbst aktualisiert Portainers offizieller Updater als kurzlebiger Hilfs-Container – auch mit Snapshot und Rückfall auf die alte Version.",
         "Unter „Vor dem Update prüfen“: <b>Kopieren</b>, <b>Teilen</b>, <b>Als Aufgabe</b> und <b>Claude fragen</b> – z. B. „Muss ich vorher etwas sichern?“ an Claude oder als Aufgabe „Update am Wochenende“. Claude antwortet nur; das Update startest du weiter selbst.",
+        "<b>Aufgaben und Fragen schließen sich mit (peBs-Verbund, neu in 1.16):</b> Ist genau die Version installiert, zu der du unter „Vor dem Update prüfen“ eine Aufgabe angelegt oder Claude gefragt hast, hakt peBs Familienaufgaben die Aufgabe ab und die Claude-Frage wird abgelegt – über die Zentrale im peBs Assistenten, egal ob das Update hier, in Portainer oder anders eingespielt wurde.",
       ]);
     }
 

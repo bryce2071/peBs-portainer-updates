@@ -1810,3 +1810,41 @@ def regel_meldung(apps: list[dict[str, Any]]) -> tuple[str, str]:
         teile.append(f"{a.get('name')}: {str(a.get('text') or 'ließ sich nicht umstellen').rstrip('.')}.")
     status = "erfolgreich" if not schlecht else "teilweise" if gut else "fehlgeschlagen"
     return status, " ".join(teile)
+
+
+# ------------------------------------------------------------ peBs-Verbund (ab 1.16.0)
+# Zentrale im peBs Assistenten (ab 1.69.0, Beschreibung dort in docs/verbund.md). Unter „Vor dem Update prüfen“ entstehen
+# über „Weitergeben“ Aufgaben („Update am Wochenende“) und Claude-Fragen. Ist genau diese Version installiert, meldet die
+# Integration das der Zentrale mit dem Schlüssel aus „Weitergeben“ – sie hakt die Aufgabe in peBs Familienaufgaben ab
+# und legt Claude-Fragen ab.
+
+VERBUND_QUELLE = "peBs Portainer-Updates"  # = HERKUNFT in der Karte (Quelle in „Weitergeben“)
+
+
+def wg_schluessel(quelle: str, eintrag_id: str) -> str:
+    """Schlüssel eines Eintrags wie PebsWeitergeben.schluessel in der Karte (FNV-1a über UTF-16, Basis 36)."""
+    h = 0x811C9DC5
+    roh = f"{quelle}|{eintrag_id}".encode("utf-16-le")
+    for i in range(0, len(roh), 2):
+        h ^= roh[i] | (roh[i + 1] << 8)
+        h = (h * 0x01000193) & 0xFFFFFFFF
+    ziffern = "0123456789abcdefghijklmnopqrstuvwxyz"
+    aus = ""
+    while True:
+        h, r = divmod(h, 36)
+        aus = ziffern[r] + aus
+        if not h:
+            return f"w{aus}"
+
+
+def verbund_meldung(entity_id: str, version: str, titel: str) -> dict[str, str]:
+    """Meldung „Update installiert“ (ohne herkunft) – id wie in „Weitergeben“ der Karte:
+    `pruefen:<Entität des Updates>:<neue Version>`."""
+    eid = f"pruefen:{entity_id}:{version}"
+    return {"id": eid, "status": "erledigt", "titel": f"{titel or entity_id}: Update auf {version}"[:200],
+            "schluessel": wg_schluessel(VERBUND_QUELLE, eid)}
+
+
+def installiert_jetzt(wartet: str | None, installiert: str | None) -> bool:
+    """Die Version, auf die ein Update wartete, ist jetzt installiert."""
+    return bool(wartet) and wartet == installiert

@@ -21,3 +21,15 @@
 - Von selbst rollt die Karte nur über `PebsPosition.zeigen(el)`: nur so weit, dass der Anfang zu sehen ist
   (`{ ganz: true }`: das ganze Element, wenn es passt) – kein `scrollIntoView` mit `block: "start"`/`"center"`, nie von
   selbst ganz nach oben. `{ oben: true }` nur für Sprünge aus einer anderen Karte (Link mit Parameter).
+
+## peBs-Verbund (ab 1.16.0)
+
+- Zentrale im peBs Assistenten (ab 1.69.0, Beschreibung dort in `docs/verbund.md`). Keine eigenen Einträge, kein
+  `verbund_suchen`. `logik.wg_schluessel` = `PebsWeitergeben.schluessel` der Karte (Quelle `VERBUND_QUELLE` =
+  `HERKUNFT`), `logik.verbund_meldung`: id wie in „Weitergeben“ unter „Vor dem Update prüfen“
+  (`pruefen:<Entität des Updates>:<neue Version>` – ändert sich die id in der Karte, hier mitziehen).
+  `update.AppUpdate._handle_coordinator_update` merkt die Version, auf die das Update wartet (`_vb_wartet`); ist genau
+  sie installiert (`logik.installiert_jetzt`), ruft es `kern.verbund_melden` → `pebs_assistent.verbund_status` (Stand
+  erledigt): Die Zentrale hakt Aufgaben in peBs Familienaufgaben ab und legt Claude-Fragen ab. Nach einem Neustart
+  zählt erst die nächste wartende Version. Erklärung in der Hilfe zum Update-Ablauf. Test:
+  `test_verbund_meldet_installierte_version`.
