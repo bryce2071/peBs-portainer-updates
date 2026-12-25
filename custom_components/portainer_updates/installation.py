@@ -119,6 +119,7 @@ class _Ablauf:
             "meldung": "",
             "rueckweg": None,
             "snapshots": [],
+            "frist": None,  # Zeitlimit beim Warten auf den Start: {"seit", "bis", "minuten"}
             "frage": None,  # Rückfrage, während das Update wartet (status „wartet“)
             "ohne_snapshot": None,  # Grund, wenn auf Wunsch ohne Snapshot weitergemacht wurde
             "begleiter": list(app.get("install_begleiter") or []),
@@ -141,6 +142,17 @@ class _Ablauf:
         laufend = sum(1 for s in schritte if s["status"] == "laeuft")
         self.lauf["prozent"] = round(100 * (erledigt + 0.5 * laufend) / len(schritte))
         self._melden()
+
+    def _frist_setzen(self) -> datetime:
+        """Zeitlimit für das Warten auf den Start – die Karte zählt danach die Restzeit herunter."""
+        seit = self._jetzt()
+        bis = seit + timedelta(seconds=self._start_zeit_s)
+        self.lauf["frist"] = {
+            "seit": seit.isoformat(),
+            "bis": bis.isoformat(),
+            "minuten": round(self._start_zeit_s / 60),
+        }
+        return bis
 
     def _laufender_schritt(self) -> str | None:
         return next((s["id"] for s in self.lauf["schritte"] if s["status"] == "laeuft"), None)
@@ -168,6 +180,7 @@ class _Ablauf:
             await self._abbrechen(f"Unerwarteter Fehler ({type(err).__name__}: {err}).")
         finally:
             await self._dsm_abmelden()
+            self.lauf["frist"] = None
             self.lauf["ende"] = self._jetzt().isoformat()
             self._melden()
         return self.lauf
@@ -432,8 +445,10 @@ class Installation(_Ablauf):
         self._setzen("starten", "fertig")
 
         # 6. Warten, bis alles läuft
+        bis = self._frist_setzen()
         self._setzen("warten", "laeuft")
-        await self._warten_bis_bereit(umgebung, projekt)
+        await self._warten_bis_bereit(umgebung, projekt, bis)
+        self.lauf["frist"] = None
         self._setzen("warten", "fertig", "Alles läuft")
 
         self.lauf["status"] = "fertig"
@@ -490,7 +505,7 @@ class Installation(_Ablauf):
             await self._schlafen(self._takt_s)
         raise Abbruch("Der Stack ließ sich nicht stoppen.")
 
-    async def _warten_bis_bereit(self, umgebung: Any, projekt: str) -> None:
+    async def _warten_bis_bereit(self, umgebung: Any, projekt: str, bis: datetime) -> None:
         versuche = max(1, int(self._start_zeit_s / self._takt_s))
         fehler_in_folge = 0
         text: str | None = None
@@ -514,6 +529,8 @@ class Installation(_Ablauf):
             fehler_in_folge = fehler_in_folge + 1 if zustand == "fehler" else 0
             if fehler_in_folge >= 3:
                 raise Abbruch(f"Die App startet nicht: {text}.")
+            if self._jetzt() >= bis:  # die Abfragen selbst dauern auch – es gilt die Uhr, nicht die Zahl der Versuche
+                break
             await self._schlafen(self._takt_s)
         minuten = round(self._start_zeit_s / 60)
         dauer = "1 Minute" if minuten == 1 else f"{minuten} Minuten"
@@ -613,8 +630,10 @@ class PortainerInstallation(_Ablauf):
 
         # 5. Warten, bis Portainer mit der neuen Version antwortet – und der Updater fertig ist (er entfernt danach
         #    noch den alten Container und gibt dem neuen den alten Namen; vorher darf er nicht weg)
+        bis = self._frist_setzen()
         self._setzen("warten", "laeuft")
-        await self._warten_auf_portainer(umgebung, ziel)
+        await self._warten_auf_portainer(umgebung, ziel, bis)
+        self.lauf["frist"] = None
         self._setzen("warten", "laeuft", "Warten – der Updater räumt den alten Container weg …")
         code = await self._warten_auf_helfer(umgebung)
         self._setzen("warten", "fertig", f"Portainer läuft mit Version {ziel}")
@@ -658,10 +677,12 @@ class PortainerInstallation(_Ablauf):
             except PortainerFehler:
                 _LOGGER.debug("Alter Updater-Container %s ließ sich nicht entfernen", c.get("Id"))
 
-    async def _warten_auf_portainer(self, umgebung: Any, ziel: str) -> None:
+    async def _warten_auf_portainer(self, umgebung: Any, ziel: str, bis: datetime) -> None:
         versuche = max(1, int(self._start_zeit_s / self._takt_s))
         weg = False
-        for _ in range(versuche):
+        for versuch in range(versuche):
+            if versuch and self._jetzt() >= bis:
+                break
             await self._schlafen(self._takt_s)
             version = await self.portainer.version()
             if version is None:

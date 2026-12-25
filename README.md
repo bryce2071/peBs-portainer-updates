@@ -15,7 +15,7 @@ Antwortet Portainer selbst nicht, startet sie ihn über die DSM.
 
 Das **Update selbst** startest du nur in der Karte (unter Einstellungen → Updates steht ein Link dorthin): neues Image laden,
 Stack stoppen, **Snapshot** vom docker-Ordner (Synology Snapshot Replication), neue Version eintragen, starten und
-warten, bis alles läuft – mit Fortschrittsbalken, der laufende Schritt blinkt. Vorher prüft die Integration die
+warten, bis alles läuft – mit Fortschrittsbalken, Startzeit und mitlaufender Uhr, der laufende Schritt blinkt. Vorher prüft die Integration die
 Release-Notes **aller Zwischenversionen** auf Anforderungen an Datenbank, Redis & Co. und zeigt neuere
 Hauptversionen der Begleiter-Container.
 
@@ -117,7 +117,11 @@ unten):
 5. **Neue Version eintragen und starten** – wie „Update the stack“: die Image-Zeile(n) der App ändern sich
    (auch Dienste mit demselben Image, z. B. Sidekiq) und die von Begleitern, die laut Release-Notes neuer sein
    müssen (Redis & Co., siehe oben). Alle anderen Begleiter bleiben unangetastet.
-6. **Warten, bis alles läuft** – alle Container laufen (und sind gesund), die App hat das neue Image.
+6. **Warten, bis alles läuft** – alle Container laufen (und sind gesund), die App hat das neue Image. Dafür sind
+   15 Minuten Zeit (Portainer selbst: 10), gerechnet ab diesem Schritt.
+
+In der Überschrift der App steht währenddessen „Läuft seit 13:28 Uhr · 3:12“, bei Schritt 6 zusätzlich die Restzeit bis
+zum Limit (orange in den letzten 3 Minuten). Nach dem Ende stehen Startzeit und Dauer im Ergebnis.
 
 **Geht der Snapshot nicht** (DSM nicht erreichbar, Anmeldung abgelehnt – Passwort falsch, 2-Faktor-Code nötig,
 Adresse gesperrt –, Snapshot Replication fehlt, Snapshot abgelehnt …), **hält das Update an und fragt**: in der Karte

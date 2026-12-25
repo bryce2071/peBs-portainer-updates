@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 import re
 from typing import Any
 
@@ -396,6 +396,32 @@ async def test_app_startet_nicht_rueckweg() -> None:
     assert "nichts geändert" not in lauf["meldung"]
     assert "freikin/dawarich:1.23.0" in lauf["rueckweg"] and "GMT+01-2026.12.01-20.31.05" in lauf["rueckweg"]
     assert lauf_.pausen == [5, 5]  # dreimal in Folge beendet → Abbruch
+
+
+async def test_frist_beim_warten_gilt_nach_der_uhr() -> None:
+    # das Limit zählt ab „Warten, bis alles läuft“ und nach der Uhr, auch wenn Portainer langsam antwortet
+    portainer, dsm = Portainer(), Dsm()
+    portainer.app_zustand = ("running", "Up 8 seconds (health: starting)")
+    lauf_ = Lauf(portainer, dsm)
+    inst, beginn, gesehen, pausen = lauf_.installation, UHR.jetzt, [], []
+    uhr = {"jetzt": beginn}
+    inst._jetzt = lambda: uhr["jetzt"]
+
+    async def schlafen(sekunden: float) -> None:
+        if inst.lauf["frist"]:
+            gesehen.append(dict(inst.lauf["frist"]))
+            pausen.append(sekunden)
+            uhr["jetzt"] += timedelta(seconds=20)
+        else:
+            uhr["jetzt"] += timedelta(seconds=sekunden)
+
+    inst._schlafen = schlafen
+    lauf = await lauf_.ausfuehren()
+    assert lauf["status"] == "fehler" and lauf["meldung"].startswith("Nach 1 Minute läuft noch nicht alles")
+    assert len(pausen) == 3  # 3 × 20 s = 1 Minute, nicht 12 Versuche
+    seit = datetime.fromisoformat(gesehen[0]["seit"])
+    assert gesehen[0] == {"seit": seit.isoformat(), "bis": (seit + timedelta(minutes=1)).isoformat(), "minuten": 1}
+    assert lauf["frist"] is None and lauf["ende"]
 
 
 async def test_app_braucht_zu_lange() -> None:

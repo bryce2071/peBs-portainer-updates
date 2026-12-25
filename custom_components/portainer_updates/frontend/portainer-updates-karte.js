@@ -40,8 +40,9 @@
   const TAG = "portainer-updates-karte";
   const EDITOR_TAG = "portainer-updates-karte-editor";
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
+  const LAUFZEIT_TAG = "portainer-updates-laufzeit"; // Startzeit und mitlaufende Uhr eines Updates
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.16.1";
+  const VERSION = "1.17.0";
   const HERKUNFT = "peBs Portainer-Updates";
   if (customElements.get(TAG)) return;
 
@@ -603,6 +604,127 @@
         });
       }
       this._abzeichen.hass = this._hass;
+    }
+  }
+
+  // ---------- Startzeit und mitlaufende Uhr eines Updates ----------
+
+  // 192 s → „3:12“, 3725 s → „1:02:05“
+  function dauerText(sekunden) {
+    const s = Math.max(0, Math.floor(sekunden));
+    const zwei = (n) => String(n).padStart(2, "0");
+    const std = Math.floor(s / 3600);
+    const min = Math.floor(s / 60) % 60;
+    return std ? `${std}:${zwei(min)}:${zwei(s % 60)}` : `${min}:${zwei(s % 60)}`;
+  }
+
+  const LAUFZEIT_STYLE = `
+    :host { display: block; min-width: 0; font-size: var(--ha-font-size-m, 14px); line-height: 20px;
+      color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+    :host([hidden]) { display: none; }
+    .zeile { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+    .zeile > span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+    [hidden] { display: none !important; }
+    ha-icon { --mdc-icon-size: 16px; width: 16px; height: 16px; display: inline-flex; flex: none; }
+    b { font-weight: 500; color: var(--primary-text-color); }
+    .knapp, .knapp b { color: var(--warning-color, #ff9800); }
+    .um, .um b { color: var(--error-color, #db4437); }
+  `;
+
+  // Zählt selbst jede Sekunde weiter (Home Assistant meldet nur neue Schritte). Als Abzeichen in der Überschrift kurz,
+  // im Bereich mit `lang` ausführlich. Restzeit: Limit beim Warten auf den Start bzw. Frist der Rückfrage.
+  class PortainerUpdatesLaufzeit extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" });
+      this._seit = el("span");
+      this._rest = el("span", { hidden: true });
+      this.shadowRoot.append(
+        el("style", { text: LAUFZEIT_STYLE }),
+        el("div", { class: "zeile" }, this._seit, this._rest)
+      );
+    }
+
+    setConfig(config) {
+      if (!config || !config.entity) throw new Error("Entität fehlt.");
+      this._config = config;
+      this._uebernehmen();
+    }
+
+    set hass(hass) {
+      this._hass = hass;
+      this._uebernehmen();
+    }
+
+    get hass() {
+      return this._hass;
+    }
+
+    _uebernehmen() {
+      if (!this._config || !this._hass) return;
+      const st = this._hass.states[this._config.entity];
+      this.lauf = (st && st.attributes.lauf) || null;
+    }
+
+    set lauf(lauf) {
+      this._lauf = lauf;
+      this._takten();
+    }
+
+    connectedCallback() {
+      this._takten();
+    }
+
+    disconnectedCallback() {
+      clearInterval(this._takt);
+      this._takt = null;
+    }
+
+    _takten() {
+      const laeuft = !!this._lauf && !this._lauf.ende && this.isConnected;
+      if (laeuft && !this._takt) this._takt = setInterval(() => this._zeichnen(), 1000);
+      if (!laeuft && this._takt) {
+        clearInterval(this._takt);
+        this._takt = null;
+      }
+      this._zeichnen();
+    }
+
+    _setzen(feld, icon, teile) {
+      // nur bei neuem Text anfassen; „*…“ = hervorgehoben
+      const sig = teile.join("|");
+      if (feld._sig === sig) return;
+      feld._sig = sig;
+      if (!feld._text) {
+        feld._text = el("span");
+        feld.append(el("ha-icon", { icon }), feld._text);
+      }
+      feld._text.replaceChildren(...teile.map((t) => (t[0] === "*" ? el("b", { text: t.slice(1) }) : t)));
+    }
+
+    _zeichnen() {
+      const lauf = this._lauf;
+      const start = lauf ? Date.parse(lauf.start) : NaN;
+      this.hidden = isNaN(start);
+      if (this.hidden) return;
+      const lang = this.hasAttribute("lang-form");
+      const ende = lauf.ende ? Date.parse(lauf.ende) : NaN;
+      const jetzt = Date.now();
+      const dauer = dauerText(((isNaN(ende) ? jetzt : ende) - start) / 1000);
+      if (!isNaN(ende)) this._setzen(this._seit, "mdi:timer-outline", [`Gestartet ${wann(lauf.start)} · Dauer `, `*${dauer}`]);
+      else this._setzen(this._seit, "mdi:timer-outline", [`${lang ? "Gestartet" : "Läuft seit"} ${wann(lauf.start)} · ${lang ? "läuft seit " : ""}`, `*${dauer}`]);
+
+      const frage = lauf.status === "wartet" ? lauf.frage : null;
+      const frist = !isNaN(ende) ? null : frage || lauf.frist;
+      const bis = frist ? Date.parse(frist.bis) : NaN;
+      this._rest.hidden = isNaN(bis);
+      if (this._rest.hidden) return;
+      const rest = Math.ceil((bis - jetzt) / 1000);
+      this._rest.className = rest <= 0 ? "um" : rest <= 180 ? "knapp" : "";
+      const was = frage ? "Antwort" : `${frist.minuten}-Min.-Limit`;
+      if (rest <= 0) this._setzen(this._rest, "mdi:timer-sand", [`${was}: `, "*abgelaufen"]);
+      else if (lang) this._setzen(this._rest, "mdi:timer-sand", [`${was}: noch `, `*${dauerText(rest)}`, ` – Abbruch um ${wann(frist.bis)}`]);
+      else this._setzen(this._rest, "mdi:timer-sand", ["noch ", `*${dauerText(rest)}`]);
     }
   }
 
@@ -2292,6 +2414,7 @@
       return this._hilfe("update", "So funktioniert's", [
         "Je App ein Bereich – aufgeklappt nur, wenn es eine neuere Version gibt: installierte und neue Version, Release-Notes aller Zwischenversionen, Hinweise wie „Breaking changes“ oder eine neue Hauptversion (muss bestätigt werden), die Prüfung der Begleiter und die Anleitung mit der neuen Image-Zeile.",
         "Ein Update läuft so: vorab prüfen → neues Image laden (die App läuft noch) → Stack stoppen → Snapshot des Datenordners (wahlweise) → neue Version eintragen und starten → warten, bis alles läuft. Der laufende Schritt blinkt.",
+        "<b>Startzeit und Uhr (neu in 1.17):</b> Während eines Updates steht in der Überschrift der App, seit wann es läuft und wie lange schon („Läuft seit 13:28 Uhr · 3:12“). Beim letzten Schritt „Warten, bis alles läuft“ zählt daneben die Restzeit herunter: Dafür hat die App 15 Minuten (Portainer selbst 10), <b>gerechnet ab diesem Schritt</b>, nicht ab dem Start des Updates – Laden und Snapshot zählen nicht mit. In den letzten 3 Minuten wird die Restzeit orange, danach meldet die Karte das Update als abgebrochen. Hält das Update mit einer Rückfrage an, zählt dort die Zeit für deine Antwort. Nach dem Ende stehen Startzeit und Dauer im Ergebnis.",
         "Klappt der Snapshot nicht, hält das Update an und fragt: abbrechen oder ohne Snapshot fortsetzen. Ohne Antwort wird nach 15 Minuten abgebrochen; die App läuft solange mit der alten Version.",
         "Geht vor dem Start der neuen Version etwas schief, startet die App wieder mit der alten. Danach steht in der Karte der Rückweg (alte Image-Zeile, Name des Snapshots). Es läuft immer nur ein Update gleichzeitig.",
         "Portainer selbst aktualisiert Portainers offizieller Updater als kurzlebiger Hilfs-Container – auch mit Snapshot und Rückfall auf die alte Version.",
@@ -2961,6 +3084,7 @@
         heading_style: this._config.stil === "subtitle" ? "subtitle" : "title",
         icon: this._icon(st),
         badges: [
+          ...(this._laeuft(st) ? [{ type: `custom:${LAUFZEIT_TAG}`, entity: st.entity_id }] : []),
           { type: `custom:${STATUS_TAG}`, entity: st.entity_id },
           {
             type: "button",
@@ -3041,6 +3165,7 @@
       );
       box._prozent = el("span");
       box._rechts.append(box._prozent, box._weg);
+      box._zeit = el(LAUFZEIT_TAG, { "lang-form": "" });
       box._balken = el("div");
       box._liste = el("ul", { class: "schritte" });
       box._zeilen = new Map();
@@ -3056,6 +3181,7 @@
       box._frage = this._frageAufbau(st);
       box.append(
         el("div", { class: "lauf-kopf" }, box._icon, box._titel, box._rechts),
+        box._zeit,
         el("div", { class: "balken" }, box._balken),
         box._frage,
         box._liste,
@@ -3134,6 +3260,7 @@
       const aktiv = status === "laeuft" || status === "wartet";
       box._prozent.textContent = aktiv ? `${lauf.prozent || 0} %` : zeitpunkt(lauf.ende);
       box._weg.hidden = aktiv;
+      box._zeit.lauf = lauf;
       const frage = status === "wartet" ? lauf.frage : null;
       box._frage.hidden = !frage;
       if (frage && box._frage._sig !== `${frage.grund}|${frage.bis}`) {
@@ -4066,6 +4193,7 @@
 
   anzahlImTabEinhaengen();
   if (!customElements.get(STATUS_TAG)) customElements.define(STATUS_TAG, PortainerUpdatesStatus);
+  if (!customElements.get(LAUFZEIT_TAG)) customElements.define(LAUFZEIT_TAG, PortainerUpdatesLaufzeit);
   customElements.define(TAG, PortainerUpdatesKarte);
   if (!customElements.get(EDITOR_TAG)) customElements.define(EDITOR_TAG, PortainerUpdatesKarteEditor);
   window.customCards = window.customCards || [];
