@@ -42,7 +42,7 @@
   const STATUS_TAG = "portainer-updates-status"; // Abzeichen in den App-Überschriften
   const LAUFZEIT_TAG = "portainer-updates-laufzeit"; // Startzeit und mitlaufende Uhr eines Updates
   const EINGEBAUTES_ABZEICHEN = "hui-entity-heading-badge"; // kommt mit der Überschriften-Karte von Home Assistant
-  const VERSION = "1.21.1";
+  const VERSION = "1.22.0";
   const HERKUNFT = "peBs Portainer-Updates";
   if (customElements.get(TAG)) return;
 
@@ -178,6 +178,8 @@
     :host { display: block; }
     [hidden] { display: none !important; }
     .liste, .bereich { display: flex; flex-direction: column; gap: var(--row-gap, 8px); }
+    .klapp-kopf { cursor: pointer; }
+    .bereich > .pebs-klapp-fuss { margin: 0; }
     .liste { margin-top: var(--row-gap, 8px); }
     .zusammenfassung { color: var(--secondary-text-color); padding: 0 4px; }
     .zusammenfassung .flaeche { display: inline-block; white-space: nowrap; line-height: 20px; padding: 1px 8px;
@@ -217,9 +219,6 @@
     details.notizen > summary { cursor: pointer; font-weight: 500; list-style: none; display: flex; gap: 6px;
       align-items: center; }
     details.notizen > summary::-webkit-details-marker { display: none; }
-    details.notizen > summary ha-icon { --mdc-icon-size: 20px; color: var(--secondary-text-color);
-      transition: transform 0.2s ease; }
-    details.notizen[open] > summary ha-icon { transform: rotate(90deg); }
     .notizen-inhalt { max-height: 420px; overflow: auto; margin-top: 6px; padding-right: 4px; }
     .kasten { position: relative; margin-top: 6px; border: 1px solid var(--divider-color, rgba(0, 0, 0, 0.12));
       border-radius: 8px; }
@@ -301,8 +300,6 @@
       color: var(--secondary-text-color); font-size: 0.92em; }
     details.neustart-warum > summary::-webkit-details-marker { display: none; }
     details.neustart-warum > summary > ha-icon { --mdc-icon-size: 18px; flex: none; }
-    details.neustart-warum > summary .pfeil { margin-left: auto; transition: transform .2s; }
-    details.neustart-warum[open] > summary .pfeil { transform: rotate(180deg); }
     details.neustart-warum .neustart-text { padding: 6px 0 2px 26px; font-size: 0.92em; line-height: 1.5; }
     .hinweis.neustart-hinweis ha-icon { color: var(--warning-color, #ff9800); }
     @media (prefers-reduced-motion: reduce) {
@@ -2645,6 +2642,12 @@
   // nach oben hinausgeschoben war. Am Aufbau der Karte ändert sich nichts: Pfeil und Zeile unten sind reine Gestaltung
   // (::after), der Tipp auf die Zeile unten wird an der Wurzel abgefangen; die Karte erfährt das Zuklappen wie gewohnt über
   // „toggle“. Ausnehmen: <details data-pebs-klapp="aus"> (z. B. Menüs, die nur wie ein Aufklapp-Bereich gebaut sind).
+  // Bereiche mit eigenem Verfahren (die Karte merkt sich selbst, was offen ist, und zeichnet neu; ab 02.01.2027): In die Zeile
+  // oben kommt ${PebsKlappen.kopf(offen)} – Doppelpfeil rechts, mit kopf(offen, true) steht davor „aufklappen“ bzw.
+  // „zuklappen“, mit kopf(offen, false, true) sitzt der Pfeil oben (der aufgeklappte Inhalt steckt in derselben Zeile). Ans
+  // Ende des offenen Bereichs kommt ${PebsKlappen.fuss(`data-aktion="…"`)} mit genau den data-Angaben der Zeile oben: eine
+  // Zeile über die ganze Breite, die dasselbe auslöst; danach rollt die Zeile oben wieder ins Bild. Ein kleiner Knopf oder Link,
+  // der darunter etwas aufklappt, bekommt ${PebsKlappen.kopfKlein(offen)}: kleiner Doppelpfeil hinter dem Text.
   // Einbinden: PebsKlappen.anbinden(shadowRoot) – auch für Fenster mit eigener Wurzel; mehrfaches Anbinden schadet nicht.
   class PebsKlappen {
     static anbinden(wurzel) {
@@ -2668,6 +2671,47 @@
       }
       if (typeof wurzel.addEventListener !== "function") return;
       wurzel.addEventListener("click", (e) => this.klick(e));
+      wurzel.addEventListener("click", (e) => this.fussKlick(e), true);
+      wurzel.addEventListener("keydown", (e) => {
+        if (e.defaultPrevented || (e.key !== "Enter" && e.key !== " ") || !e.target?.classList?.contains("pebs-klapp-fuss")) return;
+        e.preventDefault();
+        e.target.click();
+      });
+    }
+
+    // Angaben für die Zeile oben eines Bereichs mit eigenem Verfahren
+    static kopf(auf, wort = false, innen = false) {
+      return ` data-pebs-kopf="${auf ? "auf" : "zu"}"${wort ? " data-pebs-wort" : ""}${innen ? " data-pebs-innen" : ""}`;
+    }
+
+    // kleiner Doppelpfeil hinter einem Knopf oder Link, der darunter etwas aufklappt
+    static kopfKlein(auf) {
+      return ` data-pebs-auf="${auf ? "auf" : "zu"}"`;
+    }
+
+    // Zeile „Zuklappen“ unten; angaben = dieselben data-Angaben wie in der Zeile oben
+    static fuss(angaben, text = "Zuklappen") {
+      return `<div class="pebs-klapp-fuss" role="button" tabindex="0" ${angaben}>${text}</div>`;
+    }
+
+    // Tipp auf „Zuklappen“ unten: Die Karte klappt selbst zu (gleiche data-Angaben) – hier rollt nur die Zeile oben ins Bild
+    fussKlick(e) {
+      const f = e.target?.closest?.(".pebs-klapp-fuss");
+      if (!f || typeof requestAnimationFrame !== "function") return;
+      const daten = [...f.attributes].filter((a) => a.name.startsWith("data-") && !/^data-pebs-(kopf|auf|wort|innen|weiter)$/.test(a.name));
+      if (!daten.length) return;
+      const passt = (el) => daten.every((a) => el.getAttribute(a.name) === a.value);
+      const wahl = daten.map((a) => `[${a.name}]`).join("");
+      const zeigen = (rest) => {
+        const kopf = [...this.wurzel.querySelectorAll(`[data-pebs-kopf]${wahl}, [data-pebs-auf]${wahl}`)].find(passt);
+        if (kopf && (kopf.getAttribute("data-pebs-kopf") || kopf.getAttribute("data-pebs-auf")) === "zu") {
+          if (typeof PebsPosition !== "undefined" && PebsPosition.zeigen) return PebsPosition.zeigen(kopf);
+          const r = kopf.getBoundingClientRect();
+          const hoehe = window.innerHeight || document.documentElement.clientHeight;
+          if (r.top < 64 || r.top > hoehe - 40) kopf.scrollIntoView({ block: "center", behavior: "auto" });
+        } else if (rest) setTimeout(() => zeigen(rest - 1), 120);
+      };
+      requestAnimationFrame(() => requestAnimationFrame(() => zeigen(5)));
     }
 
     // Ein Klick, der den Bereich selbst trifft (nicht seinen Inhalt), und zwar in der Zeile ganz unten
@@ -2722,6 +2766,35 @@
           margin: 8px 0 0; padding: 10px 30px 10px 4px; border-top: 1px solid var(--divider-color, rgba(127, 127, 127, 0.3));
           color: var(--secondary-text-color, #727272); font-size: 13px; font-weight: 400; text-align: left; cursor: pointer;
           background: ${hoch} right 4px center / 22px 22px no-repeat; -webkit-tap-highlight-color: transparent; }
+        [data-pebs-kopf] { position: relative; box-sizing: border-box; cursor: pointer; padding-right: 34px !important;
+          -webkit-tap-highlight-color: transparent; }
+        [data-pebs-kopf][data-pebs-innen] { padding-right: 0 !important; }
+        [data-pebs-kopf]::after { content: ""; position: absolute; right: 6px; top: 50%; width: 22px; height: 22px; margin: -11px 0 0;
+          padding: 0; border: 0; transform: none; background: #8a8a8a; pointer-events: none;
+          -webkit-mask: ${runter} center / 22px 22px no-repeat; mask: ${runter} center / 22px 22px no-repeat; }
+        [data-pebs-kopf="auf"]::after { -webkit-mask-image: ${hoch}; mask-image: ${hoch}; }
+        [data-pebs-kopf][data-pebs-innen]::after { top: 10px; margin: 0; }
+        [data-pebs-kopf][data-pebs-wort] { padding-right: 112px !important; }
+        [data-pebs-kopf][data-pebs-wort]::before { content: "aufklappen"; position: absolute; right: 31px; top: 50%; height: 20px;
+          margin: -10px 0 0; line-height: 20px; font-size: 12px; font-weight: 600; color: var(--primary-color, #03a9f4);
+          white-space: nowrap; pointer-events: none; }
+        [data-pebs-kopf="auf"][data-pebs-wort]::before { content: "zuklappen"; }
+        [data-pebs-kopf][data-pebs-wort]::after { background: var(--primary-color, #03a9f4); }
+        [data-pebs-auf]::after { content: ""; display: inline-block; flex: none; width: 16px; height: 16px; margin: 0 -2px 0 4px; padding: 0;
+          border: 0; vertical-align: -3px; background: currentColor; -webkit-mask: ${runter} center / 16px 16px no-repeat;
+          mask: ${runter} center / 16px 16px no-repeat; }
+        [data-pebs-auf="auf"]::after { -webkit-mask-image: ${hoch}; mask-image: ${hoch}; }
+        :is(.kpi, .kachel)[data-pebs-auf] { position: relative; }
+        :is(.kpi, .kachel)[data-pebs-auf]::after { position: absolute; top: 7px; right: 8px; margin: 0; background: #8a8a8a; }
+        .pebs-klapp-fuss { display: block; box-sizing: border-box; width: 100%; margin: 8px 0 2px; padding: 8px 34px 8px 10px;
+          min-height: 36px; line-height: 20px; border: 0; border-radius: 8px; font-size: 13px; font-weight: 600; text-align: left;
+          color: var(--secondary-text-color, #727272); cursor: pointer; user-select: none; -webkit-user-select: none;
+          background: ${hoch} right 6px center / 22px 22px no-repeat rgba(127, 127, 127, 0.14);
+          -webkit-tap-highlight-color: transparent; }
+        @media (max-width: 480px) {
+          [data-pebs-kopf][data-pebs-wort] { padding-right: 34px !important; }
+          [data-pebs-kopf][data-pebs-wort]::before { display: none; }
+        }
       `;
     }
   }
@@ -3025,6 +3098,7 @@
       return this._hilfe("allgemein", "Wichtig zu wissen", [
         "<b>Fragezeichen und Zahnrad (neu in 1.21):</b> Alle Erklärungen stehen jetzt hinter dem <b>Fragezeichen</b> rechts über der Karte – immer nur die zu dem, was gerade offen ist, und darunter „Allgemein“. Das <b>Zahnrad</b> daneben öffnet die Einstellungen; bei dieser Karte sind das die Schalter „Im Menü mitzählen“. Nur die beiden Zeichen öffnen. Der Bereich geht direkt darunter auf (Erklärungen grün, Einstellungen blau umrandet) und lässt sich oben und unten über die Zeile mit dem Pfeil schließen.",
         "<b>Auf- und Zuklappen (neu in 1.21):</b> Jede aufklappbare Zeile zeigt rechts einen Doppelpfeil und reagiert auf ganzer Breite. Ist sie offen, steht an ihrem Ende die Zeile „Zuklappen“; ein Tipp auf die offene Überschrift schließt sie ebenfalls. Neu in 1.21.1: Aufklappbare Zeilen sind hinterlegt (zugeklappt grau, offen hellgrün bzw. in den Einstellungen hellblau) und schmaler, in den Einstellungen gibt es keine Trennlinien und Leerräume mehr vor den Überschriften, und die Versionsnummer steht rechts in der Kopfzeile neben dem Pfeil.",
+        "<b>Apps auf ganzer Breite (neu in 1.22):</b> Die Überschrift jeder App klappt jetzt auf ihrer ganzen Breite auf und zu, nicht nur am Doppelpfeil; unter dem Inhalt schließt die Zeile „Zuklappen“ sie. Solange ein Update läuft oder eine Rückfrage offen ist, bleibt die App offen. Die kleinen Pfeile links vor „Release-Notes“ und „Von Hand aktualisieren“ sind weg – der Doppelpfeil steht rechts.",
         "<b>Fragen an Claude als orange Zahl (neu in 1.18):</b> Fragst du Claude unter „Vor dem Update prüfen“, steht eine orange Zahl mit Sprechblase an dieser Überschrift und am Knopf „Claude fragen“ – vom Absenden, bis du die Antwort gesehen hast. Links im Menü zählt sie unter „Fragen an Claude“ (peBs Menü-Zahlen, ausgeschaltet grau).",
         "Regelmäßig (Optionen der Integration, Standard alle 15 Minuten) fragt die Integration Portainer nach allen Containern; je Compose-Stack entsteht eine App. Neue Stacks erscheinen von selbst, ⟳ oben prüft sofort – auch, ob alles läuft.",
         "Die neueste stabile Version holt sie je App alle 6 Stunden von GitHub – ohne Vorabversionen. Am besten läuft jede App mit fester Versionsnummer im Image (z. B. <code>:3.5.1</code>); bei <code>:latest</code> trägt „Feste Version eintragen“ die laufende Version fest ein.",
@@ -3036,6 +3110,7 @@
         "<b>Weitergeben und fragen:</b> Unter „Vor dem Update prüfen“ jeder App stehen <b>Kopieren</b>, <b>Teilen</b>, <b>Als Aufgabe</b> und <b>Claude fragen</b>. Teilen schickt den Text an eine App (in der Android-App von Home Assistant „Teilen mit …“, dort „Nur einmal“ wählen), Als Aufgabe öffnet das Formular von peBs Familienaufgaben vorausgefüllt (Tag #NAS), Claude fragen schickt die Frage samt Text an den peBs Assistenten – die Antwort steht darunter. Unter der letzten Antwort von Claude steht <b>Antworten</b> (neu in 1.15): Das Feld öffnet sich genau dort, und Claude sieht beim Antworten seine Antwort davor.",
         this._config && this._config.anzahl_im_tab === false ? "" : "Gibt es neue Versionen, steht ihre Zahl im Tab-Titel dieses Dashboards – blau, magenta, sobald eine neue Hauptversion dabei ist.",
         "<b>Ansicht bleibt stehen (neu in 1.14):</b> Was du antippst, bleibt an seiner Stelle auf dem Bildschirm – auch wenn die Karte neu zeichnet oder kurz lädt. Verschwindet es (etwa weil es erledigt ist), rückt das Nächste an seinen Platz. Aufgeklapptes rollt nur so weit ins Bild, dass sein Anfang zu sehen ist – nie mehr von selbst ganz nach oben. Sobald du selbst rollst, hält die Karte nichts mehr fest.",
+        "<b>Volle Breite:</b> Die Karte nutzt immer die ganze Breite des Fensters – am Handy, am Tablet und am Rechner.",
       ]);
     }
 
@@ -3162,6 +3237,17 @@
         let b = this._bereiche.get(st.entity_id);
         if (!b) {
           b = { wurzel: el("div", { class: "bereich" }), kopf: this._neueUeberschrift(), inhalt: null };
+          // ab 1.22.0: Die ganze Überschrift klappt auf und zu, unten steht „Zuklappen“ (Knöpfe rechts behalten ihre eigene Wirkung)
+          const id = st.entity_id;
+          b.kopf.classList.add("klapp-kopf");
+          b.kopf.addEventListener("click", (ev) => {
+            const imKnopf = ev.composedPath().some((x) => x && x.localName && (/heading-badge/.test(x.localName) || x.classList?.contains("badges")));
+            if (!imKnopf && !String(document.getSelection?.() || "").trim()) this._umschalten(id);
+          });
+          b.fuss = el("div", { class: "pebs-klapp-fuss", role: "button", tabindex: "0", text: "Zuklappen", onclick: () => {
+            this._umschalten(id);
+            PebsPosition.zeigen(b.kopf);
+          } });
           b.wurzel.append(b.kopf);
           this._bereiche.set(st.entity_id, b);
         }
@@ -3364,7 +3450,7 @@
       const warum = el(
         "details",
         { class: "neustart-warum", open: this._neustartOffen ? true : null },
-        el("summary", {}, el("ha-icon", { icon: "mdi:help-circle-outline" }), el("span", { text: "Warum, und was passiert beim Umstellen?" }), el("ha-icon", { class: "pfeil", icon: "mdi:chevron-down" }))
+        el("summary", {}, el("ha-icon", { icon: "mdi:help-circle-outline" }), el("span", { text: "Warum, und was passiert beim Umstellen?" }))
       );
       warum.addEventListener("toggle", () => {
         this._neustartOffen = warum.open;
@@ -3771,6 +3857,7 @@
 
       if (!offen) {
         if (b.inhalt) b.inhalt.hidden = true;
+        b.fuss.remove();
         return;
       }
       // ohne Fortschritt und Prüfzeit vergleichen – sonst würde der ganze Bereich bei jedem Schritt neu gezeichnet
@@ -3806,6 +3893,9 @@
         b.lauf = null;
       }
       b.inhalt.hidden = false;
+      // während eines Updates und bei offener Rückfrage bleibt der Bereich offen – dann auch keine Zeile zum Zuklappen
+      if (this._laeuft(st) || this._bestaetigen.has(st.entity_id)) b.fuss.remove();
+      else if (b.wurzel.lastChild !== b.fuss) b.wurzel.append(b.fuss);
     }
 
     // ---------- Fortschritt eines Updates ----------
@@ -4136,7 +4226,7 @@
             el(
               "details",
               { class: "notizen" },
-              el("summary", {}, el("ha-icon", { icon: "mdi:chevron-right" }), "Von Hand aktualisieren"),
+              el("summary", {}, "Von Hand aktualisieren"),
               el("div", { class: "notizen-inhalt" }, liste, a.tipp ? el("div", { class: "tipp", text: a.tipp }) : "")
             )
           );
@@ -4437,7 +4527,7 @@
       const details = el(
         "details",
         { class: "notizen", open: offen },
-        el("summary", {}, el("ha-icon", { icon: "mdi:chevron-right" }), titel),
+        el("summary", {}, titel),
         kasten
       );
       let geladen = false;
@@ -4518,12 +4608,14 @@
         this._pruefen();
         return;
       }
-      if (d.aktion === "umschalten") {
-        const st = this._hass && this._hass.states[d.entity];
-        if (!st) return;
-        schreiben(this._schluessel(st), !this._istOffen(st));
-        this._aktualisieren();
-      }
+      if (d.aktion === "umschalten") this._umschalten(d.entity);
+    }
+
+    _umschalten(id) {
+      const st = this._hass && this._hass.states[id];
+      if (!st) return;
+      schreiben(this._schluessel(st), !this._istOffen(st));
+      this._aktualisieren();
     }
 
     // ⟳ oben (Abzeichen der eingebauten Überschrift) als animierter Knopf: dreht sich, solange Portainer und GitHub

@@ -1,5 +1,10 @@
 # Hinweise für Claude
 
+**Erster Schritt bei jeder Änderung** (Regel des Nutzers vom 2.1.2027): die Prüfliste durchgehen – `docs/pruefliste.md` im Repo
+peBs-ha-assistent. Sind alle festen Regeln in dieser Karte enthalten und richtig umgesetzt, und stimmen die Hilfetexte hinter dem
+Fragezeichen noch? Was fehlt oder falsch ist, gleich mit ändern und ihm danach sagen. Schnellprüfung (zeigt nur Abweichungen):
+`python werkzeuge/karten_pruefen.py <Repo-Ordner>` im Repo peBs-ha-assistent.
+
 ## Überblick
 
 Domain `portainer_updates`, Karte `custom:portainer-updates-karte`.
@@ -51,7 +56,7 @@ Tests: `python -m pytest -q tests`.
 - Nach dem Push auf `main` legt die Action „Release“ (`.github/workflows/release.yml`) Tag und GitHub-Release mit dieser Nummer an (ohne „v“, z. B. `1.4.0`). Die Commit-Texte seit dem letzten Release werden zu den Release-Notes, die Home Assistant im Update-Dialog zeigt – deshalb als Betreff „x.y.z: Was ist neu“ und darunter kurz auf Deutsch, was sich ändert.
 - Ohne neue Nummer gibt es kein Release, und der Marketplace in Home Assistant bietet kein Update an; die Action schlägt dann fehl. Tags und Releases nicht von Hand anlegen oder verschieben.
 - Schlägt in „Prüfen“ nur die Marketplace-Prüfung fehl („invalid 'hacs.json'“), ohne dass `hacs.json` geändert wurde: den Job erneut ausführen (`gh run rerun <id> --failed`) – am 28.12.2026 war das ein Aussetzer.
-- In Home Assistant installieren: warten, bis GitHub das Release in der Liste zeigt (`gh api repos/bryce2071/peBs-ha-portainer-updates/releases --jq '.[0].tag_name'` ergibt `x.y.z`; das dauert manchmal einige Minuten, vorher sieht es der Marketplace nicht), dann im Marketplace `update_information` und `download` für dieses Repo, danach Home Assistant neu starten.
+- In Home Assistant installieren: warten, bis GitHub das Release in der Liste zeigt (`gh api repos/bryce2071/peBs-ha-portainer-updates/releases --jq '.[0].tag_name'` ergibt `x.y.z`; das dauert manchmal einige Minuten, vorher sieht es der Marketplace nicht), dann im Marketplace `update_information` und `download` für dieses Repo. Den Neustart nie selbst auslösen, sondern in die Neustart-Zentrale eintragen (`pebs_logs_auswertung.neustart`: vor der Installation `aktion: arbeite`, danach `aktion: wunsch`; Regel seit 29.12.2026).
 
 ## Erklärungen in der Karte
 
@@ -311,3 +316,18 @@ Das Repo ist öffentlich. Seit 6.12.2026 gilt (so für alle peBs-Repos festgeleg
 - Aufklappbare Zeilen im grünen und blauen Bereich hinterlegt (`--pl-zeile` grau, `--pl-zeile-offen` hellgrün/hellblau, oben und „Zuklappen“ unten) und schmaler.
 - Im blauen Bereich keine Trennlinien (`section`, `hr`) und kein Leerraum vor den Überschriften-Balken.
 - Versionsnummer rechts in der Kopfzeile: Getter `pebsVersion` der Karte (oder `version` an `PebsLeiste.zeichnen`); eigene Versionszeilen in Erklärungen/Einstellungen entfernt.
+
+## Volle Breite
+
+Regel des Nutzers (30.12.2026) für alle peBs-Karten: Die Karte nutzt immer die ganze Breite, passend zum Gerät. Keine feste
+Höchstbreite (`max-width` in Pixeln) und kein `margin: 0 auto` am äußeren Rahmen (`:host`, `ha-card`, äußerster Behälter); begrenzt
+werden dürfen nur Teile im Inneren. Steht eine Karte allein auf einer Ansicht, gehört sie in eine Ansicht vom Typ `panel`.
+
+## App-Überschrift auf ganzer Breite (ab 1.22.0)
+
+- Regel des Nutzers für alle peBs-Karten. Die Überschrift ist die eingebaute Überschriften-Karte von Home Assistant; ein eigener
+  Klick-Hörer an `b.kopf` ruft `_umschalten(id)`, außer der Tipp traf ein Abzeichen (`hui-heading-badge`, `.badges`) – der Doppelpfeil
+  dort behält seine eigene Aktion, sonst klappte es doppelt. Kein `tap_action` an der Überschrift: Home Assistant zeichnet dann
+  einen zusätzlichen Pfeil.
+- `b.fuss` = Zeile „Zuklappen“ (Stil `.pebs-klapp-fuss` aus `PebsKlappen`). Sie fehlt, solange ein Update läuft oder eine Rückfrage
+  offen ist, weil der Bereich dann offen bleibt (`_istOffen`). Eigene Pfeile links an `details.notizen` und `neustart-warum` sind weg.
